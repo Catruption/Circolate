@@ -11,6 +11,8 @@
 /// Immutable mute/solo view for the tracker renderer.
 pub type Snapshot = super::state::MuteSnapshot;
 
+pub use super::state::ShimKey;
+
 /// Monotonic version for caches that depend on mute/solo state.
 pub fn generation() -> u64 {
     super::state::global().generation()
@@ -40,6 +42,35 @@ pub fn toggle_solo(part_path: &str) {
 
 pub fn set_solo(part: Option<&str>) {
     super::state::global().set_solo(part);
+}
+
+/// Whether a shim is currently passing audio through.
+pub fn is_shim_enabled(key: &ShimKey) -> bool {
+    super::state::global().is_shim_enabled(key)
+}
+
+/// Bypass or restore one shim from an expanded chain.
+pub fn toggle_shim(key: &ShimKey) {
+    super::state::global().toggle_shim(key);
+    crate::log_event!(
+        "player.shim.bypass",
+        line: key.line,
+        target: key.target.clone(),
+        enabled: is_shim_enabled(key),
+    );
+}
+
+/// Bypass or restore every shim in a visible chain from its `@` marker.
+pub fn toggle_shim_chain(keys: &[ShimKey]) {
+    super::state::global().toggle_shim_chain(keys);
+    for key in keys {
+        crate::log_event!(
+            "player.shim.bypass",
+            line: key.line,
+            target: key.target.clone(),
+            enabled: is_shim_enabled(key),
+        );
+    }
 }
 
 pub fn soloed() -> Option<String> {

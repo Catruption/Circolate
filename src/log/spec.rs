@@ -203,6 +203,9 @@ ev("player.install.summary", Level::Info, Category::Player,
 ev("player.install.failed", Level::Error, Category::Player,
    "install: {kind}: {err} ({count}x)", &["kind", "err", "count"],
    "One distinct instrument/effect failure, with how many hosts hit it.", "0.2.0"),
+ev("player.shim.bypass", Level::Info, Category::Player,
+   "shim: {target}@{line} enabled={enabled}", &["line", "target", "enabled"],
+   "A shim was bypassed or restored from the `@` marker or an expanded chain.", "0.3.0"),
 
 // ── Player: project load ───────────────────────────────────────────
 ev("player.load.fidelity_summary", Level::Info, Category::Player,

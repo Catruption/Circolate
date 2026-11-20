@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use ratatui::style::Style;
 
 use crate::formats::halotext::parse::C5_HZ;
-use crate::mixer::mute;
+use crate::mixer::mute::{self, ShimKey};
 use crate::player::notes::{value_at, DisplayNote};
 use crate::player::{Project, Transport};
 use crate::tui::shared::note_style::{note_style, NoteState};
@@ -35,6 +35,7 @@ pub struct PreparedPart {
     pub path: String,
     pub first_name: String,
     pub shim_names: Vec<String>,
+    pub shim_keys: Vec<ShimKey>,
     pub is_muted: bool,
     pub is_soloed_out: bool,
     pub vol: f64,
@@ -149,12 +150,16 @@ pub fn prepare_measure(
 
         let first_name = sources[0].0.clone();
 
-        let shim_names: Vec<String> = sources.iter()
+        let shims = sources.iter()
         .map(|(_, off, _, _, _)| li.saturating_sub((off / rpmeasure).round() as usize))
         .map(|l| p.shims_for_line_path(l, path))
         .find(|v| !v.is_empty())
-        .map(|v| v.iter().map(|sh| sh.target.clone()).collect())
         .unwrap_or_default();
+        let shim_names: Vec<String> = shims.iter().map(|sh| sh.target.clone()).collect();
+        let shim_keys: Vec<ShimKey> = shims.iter().map(|sh| ShimKey {
+            line: sh.line as u32,
+            target: sh.target.clone(),
+        }).collect();
 
         let is_muted = muted_parts.contains(path);
         let is_soloed_out = soloed_part.map_or(false, |s| s != path.as_str());
@@ -279,7 +284,7 @@ pub fn prepare_measure(
 
         parts.push(PreparedPart {
             path: path.clone(),
-                   first_name, shim_names,
+                   first_name, shim_names, shim_keys,
                    is_muted, is_soloed_out,
                    vol, show_vol, notes, is_playing_now,
         });

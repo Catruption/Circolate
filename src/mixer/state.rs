@@ -19,6 +19,18 @@ use arc_swap::ArcSwap;
 const MAX_VOLUME: f64 = 4.0;
 const STEP: f64 = 0.05;
 
+/// Identity of one effect shim, shared by the TUI and the audio engine.
+///
+/// A shim is shown in the UI as `(line, target)` — the same pair the
+/// installer uses when it attaches a host to a line.  Keeping the key here
+/// means a bypass is ordinary mixer state: live playback sees it at once,
+/// while an offline render gets a fresh state with every shim enabled.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ShimKey {
+    pub line: u32,
+    pub target: String,
+}
+
 #[derive(Default, Clone)]
 struct Volumes {
     /// Unity is stored as "absent" so snapshots only hold real overrides.
@@ -31,6 +43,9 @@ struct Mutes {
     muted_notes: HashMap<String, HashSet<(usize, i64)>>,
     muted_parts: HashSet<String>,
     soloed_part: Option<String>,
+    /// Shims whose audio path is bypassed.  Part of mute state so `c`
+    /// clears them along with note/part mutes, and so renders start clean.
+    disabled_shims: HashSet<ShimKey>,
 }
 
 /// Immutable mute/solo view for the tracker renderer.
@@ -191,6 +206,42 @@ impl MixerState {
         self.mutes.load().soloed_part.clone()
     }
 
+    // ── shim bypass ─────────────────────────────────────────────────────
+
+    /// Whether one shim's audible path is enabled.
+    pub fn is_shim_enabled(&self, key: &ShimKey) -> bool {
+        !self.mutes.load().disabled_shims.contains(key)
+    }
+
+    pub fn toggle_shim(&self, key: &ShimKey) {
+        self.update_mute(|s| {
+            if !s.disabled_shims.remove(key) {
+                s.disabled_shims.insert(key.clone());
+            }
+        });
+    }
+
+    /// Right-clicking the `@` marker toggles the whole visible chain:
+    /// enable every shim if all are disabled, otherwise disable them all.
+    pub fn toggle_shim_chain(&self, keys: &[ShimKey]) {
+        if keys.is_empty() {
+            return;
+        }
+        let all_disabled = {
+            let s = self.mutes.load();
+            keys.iter().all(|k| s.disabled_shims.contains(k))
+        };
+        self.update_mute(|s| {
+            for key in keys {
+                if all_disabled {
+                    s.disabled_shims.remove(key);
+                } else {
+                    s.disabled_shims.insert(key.clone());
+                }
+            }
+        });
+    }
+
     pub fn clear_mutes(&self) {
         self.mutes.store(Default::default());
         self.generation.fetch_add(1, Ordering::Relaxed);
@@ -246,5 +297,36 @@ mod tests {
         assert_eq!(s.generation(), g);
         s.toggle_part_mute("part");
         assert_eq!(s.generation(), g + 1);
+    }
+
+    fn shim(line: u32, target: &str) -> ShimKey {
+        ShimKey { line, target: target.to_string() }
+    }
+
+    #[test]
+    fn shim_bypass_is_local_and_clearable() {
+        let live = MixerState::default();
+        let render = MixerState::default();
+        let key = shim(12, "Reverb");
+        assert!(live.is_shim_enabled(&key));
+        live.toggle_shim(&key);
+        assert!(!live.is_shim_enabled(&key));
+        assert!(render.is_shim_enabled(&key));
+        live.clear_mutes();
+        assert!(live.is_shim_enabled(&key));
+    }
+
+    #[test]
+    fn chain_toggle_disables_and_restores_all_shims() {
+        let s = MixerState::default();
+        let keys = [shim(4, "Delay"), shim(4, "Reverb")];
+        s.toggle_shim_chain(&keys);
+        assert!(keys.iter().all(|k| !s.is_shim_enabled(k)));
+        s.toggle_shim(&keys[0]);
+        assert!(s.is_shim_enabled(&keys[0]));
+        s.toggle_shim_chain(&keys);
+        assert!(keys.iter().all(|k| !s.is_shim_enabled(k)));
+        s.toggle_shim_chain(&keys);
+        assert!(keys.iter().all(|k| s.is_shim_enabled(k)));
     }
 }

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::hosting::vst::ffi::VstHost;
+use crate::mixer::state::ShimKey;
 
 pub(crate) struct ShimHost {
     pub(crate) host: VstHost,
@@ -14,11 +15,13 @@ impl Engine {
     pub(crate) fn install_shim(
         &mut self,
         id: u32,
+        key: ShimKey,
         host: VstHost,
         mix: f64,
         gain: f64,
         pan: f64,
     ) {
+        self.shim_meta.insert(id, key);
         self.shims.insert(id, ShimHost {
             host,
             mix: mix.clamp(0.0, 1.0),
@@ -86,30 +89,37 @@ impl Engine {
                     }
                     self.shim_processed.push(shim_id);
 
-                    let Some(shim) = self.shims.get_mut(&shim_id) else { continue; };
-                    let Some(buf) = self.shim_scratch.get_mut(&shim_id) else { continue; };
+                    // A bypassed shim leaves its scratch buffer untouched, so
+                    // the input passes straight through to the next stage (or
+                    // to the output when it is last in the chain).
+                    let enabled = self.shim_meta.get(&shim_id)
+                        .map_or(true, |key| self.mixer.is_shim_enabled(key));
+                    if enabled {
+                        let Some(shim) = self.shims.get_mut(&shim_id) else { continue; };
+                        let Some(buf) = self.shim_scratch.get_mut(&shim_id) else { continue; };
 
-                    dry_l[chunk_start..chunk_end]
-                        .copy_from_slice(&buf.0[chunk_start..chunk_end]);
-                    dry_r[chunk_start..chunk_end]
-                        .copy_from_slice(&buf.1[chunk_start..chunk_end]);
+                        dry_l[chunk_start..chunk_end]
+                            .copy_from_slice(&buf.0[chunk_start..chunk_end]);
+                        dry_r[chunk_start..chunk_end]
+                            .copy_from_slice(&buf.1[chunk_start..chunk_end]);
 
-                    shim.host.process_inplace(
-                        &mut buf.0[chunk_start..chunk_end],
-                        &mut buf.1[chunk_start..chunk_end],
-                    );
+                        shim.host.process_inplace(
+                            &mut buf.0[chunk_start..chunk_end],
+                            &mut buf.1[chunk_start..chunk_end],
+                        );
 
-                    let mix = shim.mix as f32;
-                    let dry_amt = 1.0 - mix;
-                    let theta = ((shim.pan + 1.0) * std::f64::consts::FRAC_PI_4) as f32;
-                    let gl = (shim.gain as f32) * theta.cos();
-                    let gr = (shim.gain as f32) * theta.sin();
+                        let mix = shim.mix as f32;
+                        let dry_amt = 1.0 - mix;
+                        let theta = ((shim.pan + 1.0) * std::f64::consts::FRAC_PI_4) as f32;
+                        let gl = (shim.gain as f32) * theta.cos();
+                        let gr = (shim.gain as f32) * theta.sin();
 
-                    for j in chunk_start..chunk_end {
-                        buf.0[j] = dry_l[j] * dry_amt + buf.0[j] * mix;
-                        buf.1[j] = dry_r[j] * dry_amt + buf.1[j] * mix;
-                        buf.0[j] *= gl;
-                        buf.1[j] *= gr;
+                        for j in chunk_start..chunk_end {
+                            buf.0[j] = dry_l[j] * dry_amt + buf.0[j] * mix;
+                            buf.1[j] = dry_r[j] * dry_amt + buf.1[j] * mix;
+                            buf.0[j] *= gl;
+                            buf.1[j] *= gr;
+                        }
                     }
 
                     if let Some(next_id) = self.shim_chains_cache[chain_idx].get(i + 1).copied() {

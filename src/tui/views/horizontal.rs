@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 
+use crate::mixer::mute::{self, ShimKey};
 use crate::player::envelope::{
     synth_envelope_live, synth_envelope_static, whole_sample_envelope, wrapped_pos,
 };
@@ -83,6 +84,8 @@ pub fn draw(
 
     let mut columns: Vec<Vec<ColumnLine>> = Vec::with_capacity(visible_cols);
     let mut column_rows_hit: Vec<Vec<Option<(usize, i64)>>> = Vec::with_capacity(visible_cols);
+    // Parallel to `columns`: the shim shown on an expanded chain row.
+    let mut column_shim: Vec<Vec<Option<ShimKey>>> = Vec::with_capacity(visible_cols);
     // Parallel to `columns`. `Some(highlight)` marks a block-title divider to
     // be drawn with label syntax: highlighted for the current measure, classic
     // grey for a previous one. `None` is a note row or a plain divider (shims).
@@ -96,11 +99,12 @@ pub fn draw(
         let mut entries: Vec<ColumnLine> = Vec::with_capacity(part.notes.len() + chain_rows + 4);
         let mut entries_bl: Vec<Option<(usize, i64)>> = Vec::with_capacity(part.notes.len() + chain_rows + 4);
         let mut entries_hl: Vec<Option<bool>> = Vec::with_capacity(part.notes.len() + chain_rows + 4);
+        let mut entries_shim: Vec<Option<ShimKey>> = Vec::with_capacity(part.notes.len() + chain_rows + 4);
 
         if chain_rows > 0 {
-            for (ci, name) in part.shim_names.iter().enumerate() {
+            for (ci, key) in part.shim_keys.iter().enumerate() {
                 let term = if ci + 1 == part.shim_names.len() { ";" } else { "" };
-                let text = format!("<ƒ{}()>{}", name, term);
+                let text = format!("<ƒ{}()>{}", part.shim_names[ci], term);
                 let truncated = if text.chars().count() > col_w {
                     let mut s: String = text.chars().take(col_w.saturating_sub(1)).collect();
                     s.push('…');
@@ -109,6 +113,7 @@ pub fn draw(
                 entries.push(ColumnLine::Divider { label: truncated });
                 entries_bl.push(None);
                 entries_hl.push(None);
+                entries_shim.push(Some(key.clone()));
             }
         }
 
@@ -123,16 +128,19 @@ pub fn draw(
                 entries.push(ColumnLine::Divider { label });
                 entries_bl.push(None);
                 entries_hl.push(Some(pnote.dn.value_offset <= 0.0));
+                entries_shim.push(None);
             }
             entries.push(ColumnLine::Note(note_idx));
             entries_bl.push(Some((pnote.block_line, pnote.start_row)));
             entries_hl.push(None);
+            entries_shim.push(None);
             last_block = Some(key);
         }
 
         columns.push(entries);
         column_rows_hit.push(entries_bl);
         column_hl.push(entries_hl);
+        column_shim.push(entries_shim);
     }
 
     if state.last_synth_env.len() < visible_cols {
@@ -302,9 +310,11 @@ pub fn draw(
         }
         if has_chain {
             let marker = if expanded { "↴" } else { "@" };
+            let all_disabled = part.shim_keys.iter().all(|k| !mute::is_shim_enabled(k));
+            let mod_if = if all_disabled { Modifier::DIM } else { Modifier::BOLD };
             header.push(Span::styled(
                 marker,
-                Style::default().fg(ratatui::style::Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::default().fg(ratatui::style::Color::Yellow).add_modifier(mod_if),
             ));
         }
         for _ in (fill + tag_chars + marker_chars)..col_w {
@@ -323,7 +333,9 @@ pub fn draw(
                          width: col_w as u16,
                          header_y: 0,
                          rows: column_rows_hit[col].clone(),
+                         shim_rows: column_shim[col].clone(),
                          marker_x,
+                         shim_keys: part.shim_keys.clone(),
         });
         x_cursor += col_w as u16 + 1;
     }
@@ -391,17 +403,26 @@ pub fn draw(
                     text_len = text.chars().count();
                     if text_len > 0 {
                         let base = label::header_style(&part.path, &HashSet::new(), None, &theme);
-                        match column_hl[col].get(r).copied().flatten() {
-                            Some(highlight) if !col_off => {
-                                spans.extend(label::split(&text, base, &theme, &labels_cfg, highlight));
-                            }
-                            _ => {
-                                let style = if col_off {
-                                    Style::default().fg(muted_fg).bg(muted_bg)
-                                } else {
-                                    base
-                                };
-                                spans.push(Span::styled(text, style));
+                        if let Some(key) = column_shim[col].get(r).cloned().flatten() {
+                            let style = if col_off || !mute::is_shim_enabled(&key) {
+                                Style::default().fg(muted_fg).bg(muted_bg)
+                            } else {
+                                base
+                            };
+                            spans.push(Span::styled(text, style));
+                        } else {
+                            match column_hl[col].get(r).copied().flatten() {
+                                Some(highlight) if !col_off => {
+                                    spans.extend(label::split(&text, base, &theme, &labels_cfg, highlight));
+                                }
+                                _ => {
+                                    let style = if col_off {
+                                        Style::default().fg(muted_fg).bg(muted_bg)
+                                    } else {
+                                        base
+                                    };
+                                    spans.push(Span::styled(text, style));
+                                }
                             }
                         }
                     }

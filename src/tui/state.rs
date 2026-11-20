@@ -6,6 +6,7 @@ use std::time::Instant;
 use ratatui::layout::Rect;
 use ratatui::crossterm::event::KeyCode;
 
+use crate::mixer::state::ShimKey;
 use crate::tui::config::Settings;
 use crate::tui::widgets::notch::config::ConfigUi;
 use crate::tui::widgets::cover::Cover;
@@ -624,7 +625,16 @@ pub enum Click {
 
 #[derive(Debug, Clone)]
 pub enum VerticalRow {
-    Label { path: String, marker_x: Option<(u16, u16)> },
+    Label {
+        path: String,
+        marker_x: Option<(u16, u16)>,
+        /// Shims toggled by a right-click on the `@` marker.
+        shim_keys: Vec<ShimKey>,
+        /// X ranges of individual shims packed onto the label row.
+        shim_spans: Vec<(u16, u16, ShimKey)>,
+    },
+    /// One expanded shim row; each span is a clickable `(x0, x1, shim)`.
+    Shim { spans: Vec<(u16, u16, ShimKey)> },
     Event { path: String, block_line: usize, start_row: i64 },
     Waveform { path: String, line: usize },
 }
@@ -642,7 +652,11 @@ pub struct TrackerColumnHit {
     pub width: u16,
     pub header_y: u16,
     pub rows: Vec<Option<(usize, i64)>>,
+    /// Parallel to `rows`; expanded chain rows carry their shim identity.
+    pub shim_rows: Vec<Option<ShimKey>>,
     pub marker_x: Option<(u16, u16)>,
+    /// Shims toggled by a right-click on the column's `@` marker.
+    pub shim_keys: Vec<ShimKey>,
 }
 
 #[derive(Debug, Clone)]
@@ -684,7 +698,6 @@ pub struct RenderState {
     pub snapshot: Vec<f32>,
 
     pub expanded_chains: HashSet<String>,
-    pub disabled_chains: HashSet<String>,
 
     pub loading: Option<String>,
     pub loading_notes: Vec<String>,
@@ -727,7 +740,6 @@ impl RenderState {
             snapshot: Vec::new(),
 
             expanded_chains: HashSet::new(),
-            disabled_chains: HashSet::new(),
 
             loading: None,
             loading_notes: Vec::new(),

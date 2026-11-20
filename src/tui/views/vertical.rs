@@ -11,7 +11,8 @@ use ratatui::{
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
-use crate::mixer::{mute, part_volume};
+use crate::mixer::mute::{self, ShimKey};
+use crate::mixer::part_volume;
 use crate::player::envelope::{synth_envelope_static, whole_sample_envelope, wrapped_pos, SCOPE_SAMPLES_PER_BIN};
 use crate::player::notes::{value_at, DisplayNote};
 use crate::player::scope::{scope_snapshot_recent, vgm_scope_slot};
@@ -59,7 +60,10 @@ struct PartBlock {
     playhead_col: Option<usize>,
     has_chain: bool,
     marker_x: Option<(u16, u16)>,
+    shim_keys: Vec<ShimKey>,
+    shim_spans: Vec<(u16, u16, ShimKey)>,
     extra_rows: Vec<Vec<Span<'static>>>,
+    extra_shim_spans: Vec<Vec<(u16, u16, ShimKey)>>,
 }
 
 struct EventLine {
@@ -371,13 +375,17 @@ pub fn draw(
         .unwrap_or(&first_name)
         .to_string();
 
-        let shim_names: Vec<String> = sources
+        let shims = sources
         .iter()
         .map(|(_, off, _, _)| li.saturating_sub((off / rpmeasure).round() as usize))
         .map(|l| p.shims_for_line_path(l, path))
         .find(|v| !v.is_empty())
-        .map(|v| v.iter().map(|sh| sh.target.clone()).collect())
         .unwrap_or_default();
+        let shim_names: Vec<String> = shims.iter().map(|sh| sh.target.clone()).collect();
+        let shim_keys: Vec<ShimKey> = shims.iter().map(|sh| ShimKey {
+            line: sh.line as u32,
+            target: sh.target.clone(),
+        }).collect();
         let has_chain = !shim_names.is_empty();
         let expanded = state.expanded_chains.contains(path.as_str());
         let marker_chars = if has_chain { 1 } else { 0 };
@@ -452,53 +460,62 @@ pub fn draw(
             None
         };
         let mut extra_rows: Vec<Vec<Span<'static>>> = Vec::new();
+        let mut extra_shim_spans: Vec<Vec<(u16, u16, ShimKey)>> = Vec::new();
+        let mut label_shim_spans: Vec<(u16, u16, ShimKey)> = Vec::new();
         if has_chain {
             let marker = if expanded { "↦" } else { "@" };
-            label_spans.push(Span::styled(
-                marker,
-                Style::default()
-                .fg(ratatui::style::Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-            ));
+            let all_disabled = shim_keys.iter().all(|k| !mute::is_shim_enabled(k));
+            let marker_style = if col_off || all_disabled {
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::DIM)
+            } else {
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+            };
+            label_spans.push(Span::styled(marker, marker_style));
             if expanded {
-                let disabled = state.disabled_chains.contains(path.as_str());
-                let chain_style = if col_off || disabled {
-                    Style::default()
-                    .fg(theme.color(Token::MutedFg))
-                    .bg(theme.color(Token::MutedBg))
-                } else {
-                    Style::default().fg(theme.color(Token::BlockInstance))
-                };
-                let n = shim_names.len();
+                let n = shim_keys.len();
                 let mut used = fill + tag_chars + 1;
                 let mut cur: Vec<Span<'static>> = Vec::new();
+                let mut cur_spans: Vec<(u16, u16, ShimKey)> = Vec::new();
                 let mut on_label_row = true;
                 let mut placed = 0usize;
-                for (i, name) in shim_names.iter().enumerate() {
+                for (i, key) in shim_keys.iter().enumerate() {
                     let term = if i + 1 == n { ";" } else { "" };
-                    let text = format!("<ƒ{}()>{}", name, term);
+                    let text = format!("<ƒ{}()>{}", shim_names[i], term);
                     let w = text.chars().count();
                     let mut lead = if on_label_row || placed > 0 { 1 } else { 0 };
                     if used + lead + w > inner_w && (placed > 0 || on_label_row) {
                         if !on_label_row {
                             extra_rows.push(std::mem::take(&mut cur));
+                            extra_shim_spans.push(std::mem::take(&mut cur_spans));
                         }
                         on_label_row = false;
                         used = 0;
                         placed = 0;
                         lead = 0;
                     }
+                    let style = if col_off || !mute::is_shim_enabled(key) {
+                        Style::default()
+                        .fg(theme.color(Token::MutedFg))
+                        .bg(theme.color(Token::MutedBg))
+                    } else {
+                        Style::default().fg(theme.color(Token::BlockInstance))
+                    };
+                    let x0 = (used + lead) as u16;
+                    let spans: &mut Vec<(u16, u16, ShimKey)> =
+                    if on_label_row { &mut label_shim_spans } else { &mut cur_spans };
                     let target: &mut Vec<Span<'static>> =
                     if on_label_row { &mut label_spans } else { &mut cur };
                     if lead > 0 {
                         target.push(Span::raw(" "));
                     }
-                    target.push(Span::styled(text, chain_style));
+                    target.push(Span::styled(text, style));
+                    spans.push((x0, x0 + w as u16, key.clone()));
                     used += lead + w;
                     placed += 1;
                 }
                 if !on_label_row && !cur.is_empty() {
                     extra_rows.push(cur);
+                    extra_shim_spans.push(cur_spans);
                 }
             }
         }
@@ -562,7 +579,10 @@ pub fn draw(
                     playhead_col,
                     has_chain,
                     marker_x,
+                    shim_keys,
+                    shim_spans: label_shim_spans,
                     extra_rows,
+                    extra_shim_spans,
         });
     }
 
@@ -602,14 +622,17 @@ pub fn draw(
                 VerticalRow::Label {
                     path: block.path.clone(),
                            marker_x,
+                           shim_keys: block.shim_keys.clone(),
+                           shim_spans: block.shim_spans.clone(),
                 },
             ));
             y += 1;
         }
 
-        for row in &block.extra_rows {
+        for (row, spans) in block.extra_rows.iter().zip(&block.extra_shim_spans) {
             if y >= inner_h as u16 { break; }
             lines.push(Line::from(row.clone()));
+            hit_rows.push((y, VerticalRow::Shim { spans: spans.clone() }));
             y += 1;
         }
 

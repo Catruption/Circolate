@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use crate::effects::EffectChain;
 use crate::hosting::chip::{ChipNote, ChipPlayer};
-use crate::mixer::state::MixerState;
+use crate::mixer::state::{MixerState, ShimKey};
 use crate::hosting::sf2::engine::Sf2Engine;
 use crate::hosting::vst::ffi::VstHost;
 use crate::player::project::Project;
@@ -117,6 +117,8 @@ pub(crate) struct Engine {
     pub(crate) render_flags: Vec<bool>,
 
     pub(crate) shims: BTreeMap<u32, ShimHost>,
+    /// Shim id -> the `(line, target)` the UI shows and toggles.
+    pub(crate) shim_meta: BTreeMap<u32, ShimKey>,
     pub(crate) shim_by_line: BTreeMap<u32, Vec<u32>>,
     pub(crate) shim_scratch: BTreeMap<u32, (Vec<f32>, Vec<f32>)>,
     pub(crate) shim_dry_l: Vec<f32>,
@@ -196,6 +198,7 @@ impl Engine {
             pause_fade: 1.0,
             tail_frames: 0,
             shims: BTreeMap::new(),
+            shim_meta: BTreeMap::new(),
             shim_by_line: BTreeMap::new(),
             shim_scratch: BTreeMap::new(),
             shim_dry_l: Vec::new(),

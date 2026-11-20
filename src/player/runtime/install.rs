@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use crate::deps::plugins::PluginTable;
 use crate::effects::EffectChain;
+use crate::mixer::state::ShimKey;
 use crate::hosting::vst::ffi::VstHost;
 use crate::paths;
 use crate::player::{self, Engine};
@@ -416,8 +417,11 @@ pub fn install_shims(
         ),
     );
 
-    type ShimKey = (String, Vec<(u32, u64)>, u64, u64, u64);
-    let mut hosts_by_key: HashMap<ShimKey, u32> = HashMap::new();
+    // Include the line so one bypass never silences the same target on a
+    // different line.  Hosts within a line are still shared by identical
+    // target/parameter/settings combinations.
+    type HostKey = (u32, String, Vec<(u32, u64)>, u64, u64, u64);
+    let mut hosts_by_key: HashMap<HostKey, u32> = HashMap::new();
     let mut resolved_paths: HashMap<String, Option<PathBuf>> = HashMap::new();
     let mut next_shim_id: u32 = 0;
     let total_shims = project.shims.len();
@@ -432,7 +436,8 @@ pub fn install_shims(
         .collect();
         params_key.sort();
 
-        let key: ShimKey = (
+        let key: HostKey = (
+            shim.line as u32,
             shim.target.clone(),
                             params_key,
                             shim.mix.to_bits(),
@@ -490,6 +495,7 @@ pub fn install_shims(
         next_shim_id += 1;
         engine.install_shim(
             id,
+            ShimKey { line: shim.line as u32, target: shim.target.clone() },
             host,
             shim.mix,
             (shim.gain / 100.0).clamp(0.0, 4.0),

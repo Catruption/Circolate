@@ -27,7 +27,8 @@
 //!
 //! When a part has an insert chain, its header carries an `@` / `↴`
 //! marker at the far right.  Left-click toggles expanded state;
-//! right-click toggles disabled.  Marker clicks are intercepted before
+//! right-click bypasses the whole chain.  Expanded shim labels are
+//! individually right-clickable.  Marker clicks are intercepted before
 //! the header's solo/mute path so clicking `@` never solos the part.
 
 use std::sync::atomic::Ordering;
@@ -35,7 +36,7 @@ use std::sync::Arc;
 
 use crossterm::event::{MouseButton, MouseEvent};
 
-use crate::mixer::mute;
+use crate::mixer::mute::{self, ShimKey};
 use crate::player::{Project, Transport};
 use crate::tui::state::{
     GUTTER_W, NotchTag, RenderState, TEXT_W, VerticalRow, VISIBLE_LINES,
@@ -61,8 +62,10 @@ pub enum HitAction {
     /// `?` (help), `⇅` (settings), `Σ` (analysis), and `⏱` (perf).
     Notch { tag: NotchTag },
     /// The `@` / `↴` chain marker was clicked.  Left toggles expanded,
-    /// right toggles disabled (visual-only for now).
-    ChainToggle { path: String },
+    /// right bypasses (or restores) every shim in `keys`.
+    ChainToggle { path: String, keys: Vec<ShimKey> },
+    /// One expanded shim label was right-clicked; toggle just that shim.
+    ShimToggle { key: ShimKey },
     /// A click landed inside the queue box but not on a specific target
     /// (border, spiral cell, gap between lines).  `app.rs::handle_mouse`
     /// uses this to focus the queue without placing a cursor.
@@ -123,26 +126,33 @@ pub fn hit_from_vertical(state: &RenderState, m: MouseEvent) -> Option<HitAction
         let rel_x = m.column - inner.x;
     let rel_y = m.row - inner.y;
     let row = hit.rows.iter().find(|(y, _)| *y == rel_y)?.1.clone();
-    Some(match row {
-        VerticalRow::Label { path, marker_x } => {
+    match row {
+        VerticalRow::Label { path, marker_x, shim_keys, shim_spans } => {
             let on_marker = marker_x.map_or(false, |(mx0, mx1)| {
                 rel_x >= mx0 && rel_x < mx1
             });
             if on_marker {
-                HitAction::ChainToggle { path }
+                Some(HitAction::ChainToggle { path, keys: shim_keys })
+            } else if let Some((_, _, key)) = shim_spans.into_iter().find(
+                |(x0, x1, _)| rel_x >= *x0 && rel_x < *x1,
+            ) {
+                Some(HitAction::ShimToggle { key })
             } else {
-                HitAction::PartLabel { path }
+                Some(HitAction::PartLabel { path })
             }
         }
+        VerticalRow::Shim { spans } => spans.into_iter().find(
+            |(x0, x1, _)| rel_x >= *x0 && rel_x < *x1,
+        ).map(|(_, _, key)| HitAction::ShimToggle { key }),
         VerticalRow::Event { path, block_line, start_row } => {
-            HitAction::Note { path, block_line, start_row }
+            Some(HitAction::Note { path, block_line, start_row })
         }
-        VerticalRow::Waveform { path, line } => HitAction::Waveform {
+        VerticalRow::Waveform { path, line } => Some(HitAction::Waveform {
             path,
             line,
             fraction: (rel_x as f64) / (inner.width.max(1) as f64),
-        },
-    })
+        }),
+    }
 }
 
 pub fn hit_from_horizontal(state: &RenderState, m: MouseEvent) -> Option<HitAction> {
@@ -164,12 +174,18 @@ pub fn hit_from_horizontal(state: &RenderState, m: MouseEvent) -> Option<HitActi
         if rel_y == col.header_y {
             if let Some((mx0, mx1)) = col.marker_x {
                 if rel_x >= mx0 && rel_x < mx1 {
-                    return Some(HitAction::ChainToggle { path: col.path.clone() });
+                    return Some(HitAction::ChainToggle {
+                        path: col.path.clone(),
+                        keys: col.shim_keys.clone(),
+                    });
                 }
             }
             return Some(HitAction::PartLabel { path: col.path.clone() });
         }
         let row_idx = (rel_y - col.header_y - 1) as usize;
+        if let Some(key) = col.shim_rows.get(row_idx).and_then(|k| k.clone()) {
+            return Some(HitAction::ShimToggle { key });
+        }
         let Some((block_line, start_row)) = col.rows.get(row_idx).copied().flatten() else {
             return None;
         };
@@ -375,19 +391,19 @@ pub fn dispatch(
                 }
             }
         }
-        HitAction::ChainToggle { path } => match button {
+        HitAction::ChainToggle { path, keys } => match button {
             MouseButton::Left => {
                 if !state.expanded_chains.remove(&path) {
                     state.expanded_chains.insert(path);
                 }
             }
-            MouseButton::Right => {
-                // Visual-only for now; audio bypass is a follow-up
-                if !state.disabled_chains.remove(&path) {
-                    state.disabled_chains.insert(path);
-                }
-            }
+            MouseButton::Right => mute::toggle_shim_chain(&keys),
             _ => {}
+        },
+        HitAction::ShimToggle { key } => {
+            if button == MouseButton::Right {
+                mute::toggle_shim(&key);
+            }
         },
         // Queue actions need the `MouseEventKind` (Down vs Drag) and
         // call functions that live in `app.rs`, so they're handled there.
@@ -397,5 +413,122 @@ pub fn dispatch(
         | HitAction::QueueRewind
         | HitAction::QueuePlay
         | HitAction::QueueGutter { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32};
+
+    use crossterm::event::{KeyModifiers, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    use super::*;
+    use crate::player::transport::Transport;
+    use crate::tui::config::Config;
+    use crate::tui::state::{QueueState, TrackerColumnHit, TrackerHit, VerticalHit};
+
+    fn mouse(column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn setup(target: &str) -> (RenderState, ShimKey) {
+        let key = ShimKey { line: 7, target: target.to_string() };
+        let mut state = RenderState::new(QueueState::new(), Config::default().resolve());
+        state.vertical_hit = Some(VerticalHit {
+            inner: Rect::new(0, 0, 80, 24),
+            rows: vec![
+                (0, VerticalRow::Label {
+                    path: "part".into(),
+                    marker_x: Some((20, 21)),
+                    shim_keys: vec![key.clone()],
+                    shim_spans: vec![(22, 30, key.clone())],
+                }),
+                (1, VerticalRow::Shim { spans: vec![(0, 8, key.clone())] }),
+            ],
+        });
+        (state, key)
+    }
+
+    fn transport() -> Arc<Transport> {
+        Arc::new(Transport {
+            speed: AtomicI64::new(0),
+            seek_to: AtomicI64::new(0),
+            position: AtomicI64::new(0),
+            done: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            active_voices: AtomicI64::new(0),
+            loaded_lines: AtomicI64::new(0),
+            reload_count: AtomicI64::new(0),
+            loop_next: AtomicBool::new(false),
+            loop_wraps: AtomicI64::new(0),
+            stereo_width: AtomicU32::new(0),
+        })
+    }
+
+    #[test]
+    fn vertical_marker_and_expanded_shim_hit_the_right_target() {
+        let (state, key) = setup("HitTestVertical");
+        assert!(matches!(
+            hit_from_vertical(&state, mouse(20, 0)),
+            Some(HitAction::ChainToggle { keys, .. }) if keys == vec![key.clone()]
+        ));
+        assert!(matches!(
+            hit_from_vertical(&state, mouse(23, 0)),
+            Some(HitAction::ShimToggle { key: k }) if k == key
+        ));
+        assert!(matches!(
+            hit_from_vertical(&state, mouse(2, 1)),
+            Some(HitAction::ShimToggle { key: k }) if k == key
+        ));
+        assert!(matches!(hit_from_vertical(&state, mouse(40, 0)), Some(HitAction::PartLabel { .. })));
+    }
+
+    #[test]
+    fn horizontal_expanded_shim_and_marker_hit_correctly() {
+        let key = ShimKey { line: 9, target: "HitTestHorizontal".into() };
+        let mut state = RenderState::new(QueueState::new(), Config::default().resolve());
+        state.tracker_hit = Some(TrackerHit {
+            inner: Rect::new(0, 0, 80, 24),
+            columns: vec![TrackerColumnHit {
+                path: "part".into(),
+                x_start: 0,
+                width: 20,
+                header_y: 0,
+                rows: vec![None, None],
+                shim_rows: vec![Some(key.clone()), None],
+                marker_x: Some((18, 19)),
+                shim_keys: vec![key.clone()],
+            }],
+        });
+        assert!(matches!(
+            hit_from_horizontal(&state, mouse(18, 0)),
+            Some(HitAction::ChainToggle { keys, .. }) if keys == vec![key.clone()]
+        ));
+        assert!(matches!(
+            hit_from_horizontal(&state, mouse(2, 1)),
+            Some(HitAction::ShimToggle { key: k }) if k == key
+        ));
+    }
+
+    #[test]
+    fn right_clicking_marker_bypasses_and_restores_the_chain() {
+        let (mut state, key) = setup("HitTestMarkerBypass");
+        let project = Project::empty(44100);
+        let tp = transport();
+        assert!(mute::is_shim_enabled(&key));
+
+        let action = hit_from_vertical(&state, mouse(20, 0)).expect("marker hit");
+        dispatch(action, MouseButton::Right, &tp, &project, &mut state);
+        assert!(!mute::is_shim_enabled(&key));
+        let action = hit_from_vertical(&state, mouse(20, 0)).expect("marker hit");
+        dispatch(action, MouseButton::Right, &tp, &project, &mut state);
+        assert!(mute::is_shim_enabled(&key));
     }
 }

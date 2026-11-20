@@ -550,6 +550,18 @@ install: {kind}: {err} ({count}x)
 
 - One distinct instrument/effect failure, with how many hosts hit it.
 
+### `player.shim.bypass` — INFO
+
+```
+shim: {target}@{line} enabled={enabled}
+```
+
+- fields: `line`, `target`, `enabled`
+
+- since 0.3.0
+
+- A shim was bypassed or restored from the `@` marker or an expanded chain.
+
 ### `player.load.fidelity_summary` — INFO
 
 ```
