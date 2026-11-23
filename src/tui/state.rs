@@ -51,8 +51,8 @@ pub struct MenuOption {
 pub const MENU_OPTIONS: [MenuOption; MENU_ITEMS] = [
     MenuOption {
         label: "PLAY",
-        args: &["normal", "no cache", "no master fx", "no watch"],
-        values: &["", "--no-cache", "--no-master-fx", "--no-watch"],
+        args: &["normal", "no cache", "no master fx", "no watch", "render"],
+        values: &["", "--no-cache", "--no-master-fx", "--no-watch", "--render"],
     },
     MenuOption {
         label: "DUMP",
@@ -61,8 +61,8 @@ pub const MENU_OPTIONS: [MenuOption; MENU_ITEMS] = [
     },
     MenuOption {
         label: "EXPORT",
-        args: &["folder", "archive"],
-        values: &["", "--archive"],
+        args: &["folder", "archive", "render"],
+        values: &["", "--archive", "--render"],
     },
     MenuOption {
         label: "INSTALL DIRS",

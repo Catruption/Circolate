@@ -4,6 +4,7 @@
 //! and `player::render_offline` directly.
 
 use anyhow::{anyhow, bail, Result};
+use std::path::Path;
 
 use crate::player;
 
@@ -52,44 +53,66 @@ pub fn render(args: &Args) -> Result<()> {
     .song
     .as_ref()
     .ok_or_else(|| anyhow!("--render needs a song file"))?;
+    let (path, _guard) = resolve_source(song, args)?;
+    render_resolved(
+        song,
+        &path,
+        out,
+        args.rate,
+        args.start,
+        !args.no_cache,
+        args.no_master_fx,
+        args.sf2_override.as_deref(),
+    )
+}
+
+/// Render an already-resolved halotext to WAV.
+///
+/// `label` is the path shown in logs (the original source, not a temporary
+/// conversion bundle).  `export --render` calls this with a bundle written
+/// from its own conversion result, so both entry points render identical
+/// project state with no live TUI mixer leaking in.
+#[allow(clippy::too_many_arguments)]
+pub fn render_resolved(
+    label: &Path,
+    path: &Path,
+    out: &Path,
+    rate: u32,
+    start: f64,
+    use_cache: bool,
+    no_master_fx: bool,
+    sf2_override: Option<&Path>,
+) -> Result<()> {
     crate::log_event!(
         "player.render.started",
-        path: song.display(),
-        rate: args.rate,
-        start: args.start,
+        path: label.display(),
+        rate: rate,
+        start: start,
     );
-    let (path, _guard) = resolve_source(song, args)?;
-    let (project, cache) =
-    player::load_project(&path, args.rate, !args.no_cache, false)?;
+    let (project, cache) = player::load_project(path, rate, use_cache, false)?;
     let t0 = std::time::Instant::now();
-    let start = (args.start * args.rate as f64) as i64;
+    let start_frame = (start * rate as f64) as i64;
     let (l, r, cache) = player::render_offline(
         &project,
         cache,
-        start,
-        args.no_master_fx,
-        args.sf2_override.as_deref(),
+        start_frame,
+        no_master_fx,
+        sf2_override,
     );
-    let (clipped, peak) = player::write_wav(out, &l, &r, args.rate)?;
-    let audio_secs = l.len() as f64 / args.rate as f64;
+    let (clipped, peak) = player::write_render(out, &l, &r, rate)?;
+    let audio_secs = l.len() as f64 / rate as f64;
     let elapsed = t0.elapsed().as_secs_f64();
     let rtf = if elapsed > 0.0 { audio_secs / elapsed } else { 0.0 };
     crate::log_event!(
         "player.render.done",
+        path: out.display(),
         frames: l.len(),
         secs: format!("{audio_secs:.2}"),
         elapsed: format!("{elapsed:.1}"),
         rtf: format!("{rtf:.2}"),
         peak: format!("{peak:.3}"),
         clipped: clipped,
-    );
-    println!(
-        "  wrote {} ({:.2}s of audio in {:.1}s; {:.2}x realtime; {})",
-             out.display(),
-             audio_secs,
-             elapsed,
-             rtf,
-             cache.describe()
+        cache: cache.describe(),
     );
     Ok(())
 }

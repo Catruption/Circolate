@@ -116,7 +116,20 @@ fn main() -> Result<()> {
         strip_log_flags(args, &mut log_spec, &mut log_file, &mut quiet, &mut log_stderr);
     }
 
+    // Rendering reports its summary through the log bus, so headless render
+    // commands need Player:Info by default.  An explicit --log spec (or
+    // --quiet) applied below still wins.
+    let render_requested = cli.command.as_ref().is_some_and(|cmd| match cmd {
+        Command::Play { args } | Command::Export { args } => {
+            args.iter().any(|a| a == "--render" || a.starts_with("--render="))
+        }
+        _ => false,
+    });
+
     let mut filter = log::LogFilter::from_env();
+    if render_requested && filter.get(log::Category::Player) < log::Level::Info {
+        filter.set(log::Category::Player, log::Level::Info);
+    }
     if let Some(spec) = log_spec.as_deref() {
         if let Err(e) = filter.apply_spec(spec) {
             eprintln!("circolate: --log {e}");
@@ -128,11 +141,13 @@ fn main() -> Result<()> {
     }
 
     // TUI sessions keep terminal output clean; headless commands use
-    // stderr.  `play --render` and `play --verify-cache` are headless even
-    // though they share the play verb, so detect them before choosing sinks.
+    // stderr.  `play --render`, `play --verify-cache` and `export --render`
+    // are headless, so detect them before choosing sinks.
     let mut wants_ring = matches!(&cli.command, Some(Command::Play { .. }) | None);
     if let Some(Command::Play { args }) = &cli.command {
-        if args.iter().any(|a| a == "--render" || a == "--verify-cache") {
+        if args.iter().any(|a| {
+            a == "--render" || a.starts_with("--render=") || a == "--verify-cache"
+        }) {
             wants_ring = false;
         }
     }

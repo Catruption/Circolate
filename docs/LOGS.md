@@ -920,7 +920,7 @@ vtrace: scheduled sample {sample_id} start={start} end={end} ({len} samples, {se
 
 - since 0.1.0
 
-- Offline render wrote samples outside [-1, 1].
+- Offline render wrote samples outside [-1, 1] (WAV or FLAC).
 
 ### `player.render.started` — INFO
 
@@ -932,19 +932,31 @@ render: {path} at {rate} Hz from {start:.2}s
 
 - since 0.2.0
 
-- An offline WAV render began; this is the first line of its progress output.
+- An offline FLAC/WAV render began; this is the first line of its progress output.
 
 ### `player.render.done` — INFO
 
 ```
-render done: {frames} frames ({secs:.2}s audio) in {elapsed:.1}s ({rtf:.2}x realtime), peak {peak:.3}, {clipped} clipped
+wrote {path}: {frames} frames ({secs:.2}s audio) in {elapsed:.1}s ({rtf:.2}x realtime), peak {peak:.3}, {clipped} clipped, {cache}
 ```
 
-- fields: `frames`, `secs`, `elapsed`, `rtf`, `peak`, `clipped`
+- fields: `path`, `frames`, `secs`, `elapsed`, `rtf`, `peak`, `clipped`, `cache`
 
 - since 0.2.0
 
-- End-of-render summary with duration, realtime factor and level stats.
+- End-of-render summary with destination, duration, realtime factor and level stats.
+
+### `player.load.chip_patch_instruments` — DEBUG
+
+```
+loaded {count} chip patch instrument(s) ({psg} PSG, {fm} FM)
+```
+
+- fields: `count`, `psg`, `fm`
+
+- since 0.3.0
+
+- Summary of chip patch instruments built while loading a project.
 
 ### `player.patch.missing` — WARN
 
@@ -1433,6 +1445,42 @@ Export failed: {err}
 - since 0.1.0
 
 - Export errored.
+
+### `tui.menu.render_started` — INFO
+
+```
+Rendering {path} -> {out}...
+```
+
+- fields: `path`, `out`
+
+- since 0.3.0
+
+- User chose PLAY or EXPORT > render from the home menu.
+
+### `tui.menu.render_ok` — INFO
+
+```
+Render written: {out}
+```
+
+- fields: `out`
+
+- since 0.3.0
+
+- The menu-triggered render finished cleanly.
+
+### `tui.menu.render_failed` — ERROR
+
+```
+Render failed: {err}
+```
+
+- fields: `err`
+
+- since 0.3.0
+
+- The menu-triggered render errored.
 
 ### `tui.menu.directories_saved` — INFO
 

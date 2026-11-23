@@ -1,11 +1,13 @@
 //! `halotext-player export` — convert a source file to halotext.
 //!
-//! Two output shapes:
+//! Three output shapes:
 //!   * directory (default) — a .halo.txt file plus manifest and assets
 //!   * archive (--archive) — a single .halo.zip file
+//!   * audio (--render[=PATH]) — an offline FLAC/WAV render instead of a bundle
 //!
-//! Both share the same `convert_file` pipeline; only the write-back
-//! step differs.
+//! All three share the same `convert_file` pipeline; only the write-back
+//! step differs.  Rendering reuses `cli::play::offline::render_resolved`, so
+//! `export --render` and `play --render` produce the same audio.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -18,10 +20,13 @@ pub fn run(argv: &[String]) -> Result<()> {
     let mut src: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut archive_mode = false;
+    // `None` = no render; `Some(None)` = render to the default path;
+    // `Some(Some(path))` = render to an explicit path.
+    let mut render: Option<Option<PathBuf>> = None;
     let mut include_plugins: Option<String> = None;
     let mut opts = ConvertOptions::default();
 
-    let mut it = argv.iter();
+    let mut it = argv.iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "-h" | "--help" => {
@@ -29,6 +34,8 @@ pub fn run(argv: &[String]) -> Result<()> {
                 println!();
                 println!("  -o, --out DIR          output directory");
                 println!("  -a, --archive          write a single .halo.zip");
+                println!("  --render[=PATH]        render audio (.flac or .wav by extension)");
+                println!("                         default: <out dir>/<stem>.flac");
                 println!("  --include-plugins[=M]  bundle plugins (none|free|all; default free)");
                 println!("  --pitch names|hz       note-name or Hz pitch spelling");
                 println!("  --subdivisions N       pattern subdivision resolution");
@@ -72,6 +79,20 @@ pub fn run(argv: &[String]) -> Result<()> {
             "--skip-native" => opts.skip_native = true,
             "--no-message" => opts.with_message = false,
             "--archive" | "-a" => archive_mode = true,
+            "--render" => {
+                // A following non-flag token is the output path; with no
+                // path we default to <out dir>/<stem>.flac.
+                if it.peek().is_some_and(|next| !next.starts_with('-')) {
+                    render = Some(Some(PathBuf::from(it.next().unwrap())));
+                } else {
+                    render = Some(None);
+                }
+            }
+            other if other.starts_with("--render=") => {
+                render = Some(Some(
+                    other.trim_start_matches("--render=").to_string().into(),
+                ));
+            }
             "--include-plugins" => include_plugins = Some("free".into()),
             other if other.starts_with("--include-plugins=") => {
                 include_plugins = Some(
@@ -89,21 +110,113 @@ pub fn run(argv: &[String]) -> Result<()> {
     let src = src.ok_or_else(|| {
         anyhow!(
             "usage: halotext-player export <file> [-o DIR] [--archive] \
-[--include-plugins[=free|all]] [--pitch names|hz]"
+[--render[=FILE]] [--include-plugins[=free|all]] [--pitch names|hz]"
         )
     })?;
 
-    let conv = crate::pipe::convert_file(&src, &opts)?;
-    let stem = crate::pipe::output_stem(&src);
-
-    if archive_mode {
-        write_archive_output(&src, &conv, &stem, out_dir.as_deref(), include_plugins.as_deref())?;
-    } else {
-        write_directory_output(&src, &conv, &stem, out_dir.as_deref())?;
+    if archive_mode && render.is_some() {
+        bail!("--archive and --render are mutually exclusive");
     }
 
-    print_footer(&conv.halotext);
+    let stem = crate::pipe::output_stem(&src);
+    let render_out = render.map(|explicit| {
+        explicit.unwrap_or_else(|| {
+            let dir = match out_dir.as_deref() {
+                Some(p) if !p.as_os_str().is_empty() && !archive::is_archive_path(p) => {
+                    p.to_path_buf()
+                }
+                _ => paths::export_dir(),
+            };
+            dir.join(format!("{stem}.flac"))
+        })
+    });
+
+    // A halotext is already a converted project — `convert_file` only knows
+    // the authoring formats (FLP/MIDI/…) and rejects `.halo.zip`.  Rendering
+    // one can go straight to the offline renderer, exactly like `play`.
+    let conv = if render_out.is_some() && is_halotext_source(&src) {
+        None
+    } else {
+        Some(crate::pipe::convert_file(&src, &opts)?)
+    };
+
+    if let Some(out) = &render_out {
+        match &conv {
+            Some(conv) => render_audio(&src, conv, &stem, out, &opts)?,
+            None => render_halotext(&src, out, &opts)?,
+        }
+    } else if archive_mode {
+        write_archive_output(
+            &src,
+            conv.as_ref().expect("conversion required for bundle output"),
+            &stem,
+            out_dir.as_deref(),
+            include_plugins.as_deref(),
+        )?;
+    } else {
+        write_directory_output(
+            &src,
+            conv.as_ref().expect("conversion required for bundle output"),
+            &stem,
+            out_dir.as_deref(),
+        )?;
+    }
+
+    if let Some(conv) = conv {
+        print_footer(&conv.halotext);
+    }
     Ok(())
+}
+
+// ── audio output ────────────────────────────────────────────────────
+
+/// Halotext sources need no conversion before rendering.
+fn is_halotext_source(src: &Path) -> bool {
+    archive::is_archive_path(src)
+        || matches!(
+            crate::formats::common::source::SourceKind::from_path(src),
+            Ok(crate::formats::common::source::SourceKind::Halotext)
+        )
+}
+
+/// Render an existing halotext/archive directly.  `resolve_source` already
+/// handles both spellings, so this matches `play --render` on the same file.
+fn render_halotext(src: &Path, out: &Path, opts: &ConvertOptions) -> Result<()> {
+    const RATE: u32 = 44100;
+    crate::cli::play::offline::render_resolved(
+        src,
+        src,
+        out,
+        RATE,
+        0.0,
+        true,
+        false,
+        opts.sf2_path.as_deref(),
+    )
+}
+
+/// Render the converted bundle through the same offline path as
+/// `play --render`, so no live TUI mixer state can leak into the export.
+fn render_audio(
+    src: &Path,
+    conv: &crate::pipe::Converted,
+    stem: &str,
+    out: &Path,
+    opts: &ConvertOptions,
+) -> Result<()> {
+    const RATE: u32 = 44100;
+    let bundle = crate::cli::play::resolve::TempBundle::new("export-render")?;
+    let halotext = bundle.write(conv, stem)?;
+    crate::cli::play::offline::render_resolved(
+        src,
+        &halotext,
+        out,
+        RATE,
+        0.0,
+        true,
+        false,
+        opts.sf2_path.as_deref(),
+    )
 }
 
 // ── directory output ───────────────────────────────────────────────────
@@ -257,5 +370,20 @@ fn print_footer(halotext: &str) {
         } else if in_footer && line.starts_with("//") {
             println!("  {}", line);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halotext_sources_skip_conversion_for_render() {
+        assert!(is_halotext_source(Path::new("song.halo.zip")));
+        assert!(is_halotext_source(Path::new("song.hlz")));
+        assert!(is_halotext_source(Path::new("song.halo.txt")));
+        assert!(is_halotext_source(Path::new("song.halotext")));
+        assert!(!is_halotext_source(Path::new("song.flp")));
+        assert!(!is_halotext_source(Path::new("song.mid")));
     }
 }

@@ -493,8 +493,12 @@ pub(crate) fn load_project_from_source(
         }
         let psg_n = patch_iids.values().filter(|i| **i == 100).count();
         let fm_n = patch_iids.values().filter(|i| **i == 101).count();
-        eprintln!("loaded {} chip patch instrument(s) ({} PSG, {} FM)",
-                  patch_instruments.len(), psg_n, fm_n);
+        crate::log_event!(
+            "player.load.chip_patch_instruments",
+            count: patch_instruments.len(),
+            psg: psg_n,
+            fm: fm_n,
+        );
     }
 
     // ── VST migration ────────────────────────────────────────────────

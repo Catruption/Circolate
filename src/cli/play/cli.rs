@@ -40,7 +40,7 @@ pub fn parse_args(argv: &[String]) -> Result<Args> {
             "-h" | "--help" => {
                 println!("usage: circolate play [FILE] [OPTIONS]");
                 println!();
-                println!("  --render PATH      render to WAV instead of opening the TUI");
+                println!("  --render PATH      render instead of opening the TUI (.flac or .wav by extension)");
                 println!("  --rate N           sample rate (default 44100)");
                 println!("  --start SECONDS    start offset for --render");
                 println!("  --samples-dir DIR  extra sample directory");

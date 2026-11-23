@@ -21,6 +21,7 @@ libloading = "0.8"
 cpal = "0.15"
 crossterm = "0.28"
 hound = "3.5"
+rusty_flac = "0.5" # lossless FLAC output for --render
 ratatui = "0.29"
 regex = "1"
 serde = { version = "1", features = ["derive"] }

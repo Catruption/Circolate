@@ -422,10 +422,38 @@ fn event_loop(
                                                             "Open Halotext",
                                                         ) {
                                                             let flags = state.menu.selected_flags(0);
-                                                            return Ok(LoopOutcome::Next {
-                                                                path: p.to_string_lossy().into_owned(),
-                                                                flags,
-                                                            });
+                                                            if flags.iter().any(|f| f == "--render") {
+                                                                let path_str = p.to_string_lossy().into_owned();
+                                                                let stem = crate::pipe::output_stem(&p);
+                                                                let out = crate::paths::export_dir().join(format!("{stem}.flac"));
+                                                                let render_args = vec![
+                                                                    path_str.clone(),
+                                                                    "--render".to_string(),
+                                                                    out.to_string_lossy().into_owned(),
+                                                                ];
+                                                                state.menu.status = Some(format!("rendering {}...", out.display()));
+                                                                crate::log_event!("tui.menu.render_started", path: path_str.clone(), out: out.display());
+                                                                let slot = std::sync::Arc::clone(&state.menu.status_slot);
+                                                                std::thread::spawn(move || {
+                                                                    let result = crate::cli::play::cli::parse_args(&render_args)
+                                                                        .and_then(|args| crate::cli::play::offline::render(&args));
+                                                                    match result {
+                                                                        Ok(()) => {
+                                                                            crate::log_event!("tui.menu.render_ok", out: out.display());
+                                                                            if let Ok(mut s) = slot.lock() { *s = Some("render finished — see log".into()); }
+                                                                        }
+                                                                        Err(e) => {
+                                                                            crate::log_event!("tui.menu.render_failed", err: format!("{:#}", e));
+                                                                            if let Ok(mut s) = slot.lock() { *s = Some("render failed — see log".into()); }
+                                                                        }
+                                                                    }
+                                                                });
+                                                            } else {
+                                                                return Ok(LoopOutcome::Next {
+                                                                    path: p.to_string_lossy().into_owned(),
+                                                                    flags,
+                                                                });
+                                                            }
                                                         }
                                                     }
                                                     1 => {
@@ -455,13 +483,42 @@ fn event_loop(
                                                         ) {
                                                             let path_str = p.to_string_lossy().into_owned();
                                                             let mut args = vec![path_str.clone()];
-                                                            args.extend(state.menu.selected_flags(2));
-                                                            crate::log_event!("tui.menu.export_started", path: path_str.clone());
+                                                            let flags = state.menu.selected_flags(2);
+                                                            let rendering = flags.iter().any(|f| f == "--render");
+                                                            args.extend(flags);
+                                                            let out = if rendering {
+                                                                let stem = crate::pipe::output_stem(&p);
+                                                                crate::paths::export_dir().join(format!("{stem}.flac"))
+                                                            } else {
+                                                                std::path::PathBuf::new()
+                                                            };
+                                                            let slot = std::sync::Arc::clone(&state.menu.status_slot);
+                                                            if rendering {
+                                                                state.menu.status = Some(format!("rendering {}...", out.display()));
+                                                                crate::log_event!("tui.menu.render_started", path: path_str.clone(), out: out.display());
+                                                            } else {
+                                                                state.menu.status = Some("exporting...".into());
+                                                                crate::log_event!("tui.menu.export_started", path: path_str.clone());
+                                                            }
                                                             std::thread::spawn(move || {
                                                                 let result = crate::cli::export::run(&args);
-                                                                match result {
-                                                                    Ok(_) => crate::log_event!("tui.menu.export_ok", path: path_str),
-                                                                    Err(e) => crate::log_event!("tui.menu.export_failed", err: format!("{:#}", e)),
+                                                                match (rendering, result) {
+                                                                    (true, Ok(())) => {
+                                                                        crate::log_event!("tui.menu.render_ok", out: out.display());
+                                                                        if let Ok(mut s) = slot.lock() { *s = Some("render finished — see log".into()); }
+                                                                    }
+                                                                    (true, Err(e)) => {
+                                                                        crate::log_event!("tui.menu.render_failed", err: format!("{:#}", e));
+                                                                        if let Ok(mut s) = slot.lock() { *s = Some("render failed — see log".into()); }
+                                                                    }
+                                                                    (false, Ok(())) => {
+                                                                        crate::log_event!("tui.menu.export_ok", path: path_str);
+                                                                        if let Ok(mut s) = slot.lock() { *s = Some("export finished — see log".into()); }
+                                                                    }
+                                                                    (false, Err(e)) => {
+                                                                        crate::log_event!("tui.menu.export_failed", err: format!("{:#}", e));
+                                                                        if let Ok(mut s) = slot.lock() { *s = Some("export failed — see log".into()); }
+                                                                    }
                                                                 }
                                                             });
                                                         }

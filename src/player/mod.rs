@@ -25,7 +25,7 @@ pub(crate) use cache::Cache;
 pub(crate) use engine::{Engine, Msg};
 pub(crate) use loader::Loader;
 pub(crate) use project::{load_project, Project};
-pub(crate) use render::{render_offline, write_wav};
+pub(crate) use render::{render_offline, write_render};
 pub(crate) use transport::Transport;
 pub(crate) use types::Sample;
 
