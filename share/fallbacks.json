@@ -149,11 +149,13 @@
     },
         {
       "match": "Fruity Squeeze",
-      "fallback": { "name": "Floe", "kind": "vst3", "gain": 1.0 }
+      "fallback": { "name": "lsp-plugins", "kind": "vst3", "gain": 1.0 },
+      "note": "Floe times out in createInstance here; generic compression substitute, FL state not translated"
     },
     {
       "match": "Effector",
-      "fallback": { "name": "Floe", "kind": "vst3", "gain": 1.0 }
+      "fallback": { "name": "Surge XT Effects", "kind": "vst3", "gain": 1.0 },
+      "note": "Floe times out in createInstance here; generic multi-effect substitute, FL state not translated"
     },
     {
       "match": "Transient Processor",

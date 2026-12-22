@@ -1062,6 +1062,66 @@ playhead: client disconnected
 
 - A TUI client disconnected from the playhead IPC socket.
 
+### `audio.decode.done` — INFO
+
+```
+audio: decoded {path} at {rate} Hz, {channels} channel(s), {seconds}s
+```
+
+- fields: `path`, `rate`, `channels`, `seconds`
+
+- since 0.3.0
+
+- A plain audio file was decoded for tempo analysis.
+
+### `audio.analyze.done` — INFO
+
+```
+audio: tempo analysis found {initial_bpm} BPM, {splits} split(s), {beats} beats
+```
+
+- fields: `initial_bpm`, `splits`, `beats`
+
+- since 0.3.0
+
+- Summary of onset-based tempo tracking for a plain audio source.
+
+### `audio.analyze.split` — DEBUG
+
+```
+audio: {kind} at {time}s -> {bpm} BPM
+```
+
+- fields: `kind`, `time`, `bpm`
+
+- since 0.3.0
+
+- One detected tempo boundary in a plain audio source.
+
+### `audio.analyze.loop` — INFO
+
+```
+audio: repeated section every {period}s (correlation {correlation})
+```
+
+- fields: `period`, `correlation`
+
+- since 0.3.0
+
+- A loop period was detected from the onset envelope of a plain audio source.
+
+### `audio.convert.written` — INFO
+
+```
+audio: wrote tempo map for {source} ({measures} measure(s), {splits} split(s))
+```
+
+- fields: `source`, `measures`, `splits`
+
+- since 0.3.0
+
+- A plain audio source was converted to a Halotext tempo map.
+
 ### `player.load.vgm_found` — INFO
 
 ```

@@ -1,5 +1,10 @@
 # ── Rust build output ──────────────────────────────────────────
-/target/
+# Unanchored so workspace member target/ directories are ignored too.
+target/
+
+# Ignore only a stray root vendor/ scratch dir; the real vendored deps live
+# under crates/circolate/vendor/ and are tracked.
+/vendor/
 
 # ── Editor / OS cruft ──────────────────────────────────────────
 desktop.ini
@@ -24,6 +29,8 @@ Thumbs.db
 # Temporary archives
 *.tar.gz
 
+# Extracted halotext working folders; .halo.zip archives stay trackable.
+share/halotexts/*/
 
-# Vendor
-/target/
+# Large reference archive: keep out of GitHub unless LFS is configured.
+/share/halotexts/Carol Roll.halo.zip

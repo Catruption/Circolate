@@ -1,0 +1,11 @@
+[package]
+name = "circolate-gui"
+version = "0.1.0"
+edition = "2024"
+description = "Native shape editor for Circolate"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+circolate = { path = "../circolate" }
+eframe = { version = "0.27", default-features = true }
+cpal = "0.15"
