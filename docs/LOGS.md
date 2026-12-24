@@ -838,10 +838,34 @@ sf2 [{name}]: failed to load {path}: {err}
 
 - A shim effect was installed on the mixer.
 
+### `player.install.shim_native` — INFO
+
+```
+  shim {id}: native '{role}' for '{target}'
+```
+
+- fields: `id`, `role`, `target`
+
+- since 0.3.0
+
+- A missing effect role was filled by a Circolate .synth effect instead of a VST3 fallback.
+
+### `player.install.insert_native` — INFO
+
+```
+  insert {insert}: native '{role}' for '{target}'
+```
+
+- fields: `insert`, `role`, `target`
+
+- since 0.3.0
+
+- A mixer insert slot was filled by a Circolate .synth effect instead of a VST3 fallback.
+
 ### `player.install.shims_summary` — INFO
 
 ```
-  shims: {attached} attachment(s), {skipped} skipped, {unique} unique VST3 host(s) (from {total} shim event(s))
+  shims: {attached} attachment(s), {skipped} skipped, {unique} unique effect host(s) (from {total} shim event(s))
 ```
 
 - fields: `attached`, `skipped`, `unique`, `total`

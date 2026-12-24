@@ -1,4 +1,4 @@
-//! Insert effect chains: ordered VST hosts, one chain per mixer insert.
+//! Insert effect chains: one ordered effect chain per mixer insert.
 //!
 //! Two-phase loading:
 //!
@@ -7,20 +7,23 @@
 //!   `ProjectInsertChain` records attached to `Project`.  No plugins
 //!   are opened, so this works for `.tsz` archives and directory
 //!   sources alike, and it makes chain info available to the views.
-//! * **Audio** — `install_chains` walks `Project.chains`, resolves
-//!   each slot's plugin by name via `PluginTable`, opens the host, and
-//!   hands the resulting `InsertChain` to `Engine`.
+//! * **Audio** — `install_chains` walks `Project.chains`, prefers a
+//!   Circolate-native `.synth` role effect by name, and otherwise opens
+//!   a VST3 host by name via `PluginTable`.  Both slot kinds use the
+//!   same `ShimEffect::process_inplace` path as Halotext shims.
 //!
 //! ## Plugin resolution
 //!
 //! **By name only.**  The `Plugin:` field is the canonical identifier;
 //! `Path:` is ignored — stale, doxxing, and nothing depends on it.
+//! `CIRCOLATE_VST_SHIMS=1` opts back into VST3 hosts where a `.synth`
+//! role effect exists.
 //!
 //! ## State blobs
 //!
-//! Fallback substitutes do NOT understand the original FL plugin's
-//! state blob.  Only exact matches receive `state_bytes`; fallbacks get
-//! empty state.
+//! Native `.synth` role effects and fallback VST substitutes do NOT
+//! understand the original FL plugin's state blob.  Only exact VST
+//! matches receive `state_bytes`; substitutes get empty state.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,7 +34,7 @@ use crate::asset::AssetSource;
 use crate::deps::plugins::PluginTable;
 use crate::hosting::vst::ffi::VstHost;
 
-use super::engine::{Engine, VST_BLOCK};
+use super::engine::{Engine, ShimEffect, VST_BLOCK};
 use super::Project;
 
 // ── metadata (portable, no plugin loading) ────────────────────────────
@@ -197,7 +200,7 @@ const IDLE_HOLD_SECS: f64 = 8.0;
 pub struct InsertSlot {
     pub name: String,
     pub gain: f32,
-    pub host: VstHost,
+    pub effect: ShimEffect,
 }
 
 pub struct InsertChain {
@@ -247,7 +250,7 @@ impl InsertChain {
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
         let n = l.len().min(r.len());
         for slot in &mut self.slots {
-            slot.host.process_inplace(&mut l[..n], &mut r[..n]);
+            slot.effect.process_inplace(&mut l[..n], &mut r[..n]);
             if (slot.gain - 1.0).abs() > 1e-4 {
                 for i in 0..n {
                     l[i] *= slot.gain;
@@ -281,7 +284,7 @@ impl InsertChain {
         let l = &mut self.buf_l[..n];
         let r = &mut self.buf_r[..n];
         for slot in &mut self.slots {
-            slot.host.process_inplace(&mut *l, &mut *r);
+            slot.effect.process_inplace(&mut *l, &mut *r);
             if (slot.gain - 1.0).abs() > 1e-4 {
                 for i in 0..n {
                     l[i] *= slot.gain;
@@ -309,9 +312,9 @@ impl InsertChain {
     }
 }
 
-/// Walk `project.chains`, load each slot's plugin, and register the
-/// resulting `InsertChain` on the engine.  Also installs channel→insert
-/// routing from `project.channel_to_insert`.
+/// Walk `project.chains`, resolve each slot to a native `.synth` role effect
+/// or a VST3 host, and register the resulting `InsertChain` on the engine.
+/// Also installs channel→insert routing from `project.channel_to_insert`.
 pub fn install_chains(engine: &mut Engine, project: &Project, sample_rate: u32) {
     if project.chains.is_empty() {
         return;
@@ -322,6 +325,25 @@ pub fn install_chains(engine: &mut Engine, project: &Project, sample_rate: u32) 
         let mut slots: Vec<InsertSlot> = Vec::new();
 
         for slot in &chain.slots {
+            // One effect vocabulary for Halotext shims and mixer inserts.
+            // The original FL plugin reference stays intact in metadata;
+            // native role effects never receive foreign state blobs.
+            if let Some(def) = crate::synth::native_role_def(&slot.name) {
+                let dsp = crate::synth::SynthChain::new(def, sample_rate as f32);
+                crate::log_event!(
+                    "player.install.insert_native",
+                    insert: format!("{:02}", insert_idx),
+                    role: def.name.clone(),
+                    target: slot.name.clone(),
+                );
+                slots.push(InsertSlot {
+                    name: slot.name.clone(),
+                    gain: slot.gain,
+                    effect: ShimEffect::Native(dsp),
+                });
+                continue;
+            }
+
             let Some(plugin_path) = index.find_vst3(&slot.name).cloned() else {
                 eprintln!(
                     "  insert {:02}: plugin '{}' not installed, skipping",
@@ -337,8 +359,8 @@ pub fn install_chains(engine: &mut Engine, project: &Project, sample_rate: u32) 
             match VstHost::load(plugin_path.to_str().unwrap_or(""), state, sample_rate) {
                 Ok(host) => slots.push(InsertSlot {
                     name: slot.name.clone(),
-                                       gain: slot.gain,
-                                       host,
+                    gain: slot.gain,
+                    effect: ShimEffect::Vst(host),
                 }),
                 Err(e) => eprintln!(
                     "  insert {:02}: failed to load '{}': {:#}",
@@ -357,5 +379,46 @@ pub fn install_chains(engine: &mut Engine, project: &Project, sample_rate: u32) 
 
     for (&iid, &insert) in &project.channel_to_insert {
         engine.set_channel_insert(iid, insert);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mixer::state::MixerState;
+    use std::sync::Arc;
+
+    #[test]
+    fn install_chains_uses_native_effect_and_ignores_foreign_state() {
+        let mut project = Project::empty(48_000);
+        project.chains.insert(3, ProjectInsertChain {
+            insert: 3,
+            slots: vec![ProjectInsertSlot {
+                name: "Flipnote_Speaker".into(),
+                replaces: Some("Flipnote Speaker".into()),
+                gain: 1.0,
+                is_fallback: true,
+                state_bytes: vec![1, 2, 3],
+            }],
+            volume: 1.0,
+        });
+        project.channel_to_insert.insert(7, 3);
+
+        let mut engine = Engine::new(&project, Arc::new(MixerState::default()));
+        install_chains(&mut engine, &project, 48_000);
+        assert_eq!(engine.channel_to_insert.get(&7), Some(&3));
+
+        let chain = engine.insert_chains.get_mut(&3).expect("insert chain installed");
+        assert_eq!(chain.slot_count(), 1);
+        assert!(matches!(chain.slots[0].effect, ShimEffect::Native(_)));
+
+        let signal: Vec<f32> = (0..VST_BLOCK as usize)
+            .map(|i| (i as f32 * 0.07).sin() * 0.25)
+            .collect();
+        let (mut l, mut r) = (signal.clone(), signal);
+        chain.process(&mut l, &mut r);
+        assert!(l.iter().all(|s| s.is_finite()));
+        assert!(r.iter().all(|s| s.is_finite()));
+        assert!(l.iter().any(|s| *s != 0.0));
     }
 }

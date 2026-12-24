@@ -403,16 +403,15 @@ pub fn install_shims(
     if shims.is_empty() {
         return counts;
     }
-    let Some(share_dir) = share_dir else {
-        for shim in &shims {
-            counts.fail(format!("{}: no share dir", shim.target));
-        }
+    // Built-in .synth role effects are embedded, so a missing share dir only
+    // disables VST3 fallback resolution — native roles still install.
+    let share_dir = share_dir.unwrap_or_else(|| Path::new(""));
+    if share_dir.as_os_str().is_empty() {
         crate::log_event!(
             "player.install.shims_no_share",
             count: shims.len(),
         );
-        return counts;
-    };
+    }
     crate::log_event!(
         "player.install.shims_debug",
         body: format!(
@@ -452,6 +451,34 @@ pub fn install_shims(
         if let Some(&existing_id) = hosts_by_key.get(&key) {
             engine.attach_shim_line(shim.line as u32, existing_id);
             attached += 1;
+            continue;
+        }
+
+        // Prefer Circolate's own .synth role effect over a heavy VST3
+        // fallback for well-understood effect roles.  The original FL
+        // plugin reference stays intact in Halotext/fidelity.
+        // Set CIRCOLATE_VST_SHIMS=1 to opt back into VST3 fallbacks.
+        if let Some(def) = crate::synth::native_role_def(&shim.target) {
+            let chain = crate::synth::SynthChain::new(def, project.sample_rate as f32);
+            let id = next_shim_id;
+            next_shim_id += 1;
+            engine.install_shim(
+                id,
+                ShimKey { line: shim.line as u32, target: shim.target.clone() },
+                crate::player::engine::ShimEffect::Native(chain),
+                shim.mix,
+                (shim.gain / 100.0).clamp(0.0, 4.0),
+                shim.pan,
+            );
+            engine.attach_shim_line(shim.line as u32, id);
+            hosts_by_key.insert(key, id);
+            attached += 1;
+            crate::log_event!(
+                "player.install.shim_native",
+                id: format!("{:02}", id),
+                role: def.name.clone(),
+                target: shim.target.clone(),
+            );
             continue;
         }
 
@@ -500,7 +527,7 @@ pub fn install_shims(
         engine.install_shim(
             id,
             ShimKey { line: shim.line as u32, target: shim.target.clone() },
-            host,
+            crate::player::engine::ShimEffect::Vst(host),
             shim.mix,
             (shim.gain / 100.0).clamp(0.0, 4.0),
                             shim.pan,

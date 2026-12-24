@@ -35,7 +35,7 @@ use crate::player::inserts;
 pub(crate) use voices::{Scheduled, SlicexVoiceRef, Active};
 pub(crate) use dsp::gains;
 pub(crate) use vst::HostSlot;
-pub(crate) use shims::ShimHost;
+pub(crate) use shims::{ShimEffect, ShimHost};
 pub(crate) use crate::player::types::Sample;
 
 #[derive(Clone, Debug)]
@@ -125,6 +125,10 @@ pub(crate) struct Engine {
     pub(crate) shim_dry_r: Vec<f32>,
     pub(crate) shim_chains_cache: Vec<Vec<u32>>,
     pub(crate) shim_processed: Vec<u32>,
+    /// Consecutive silent chunks per shim, used to skip processing idle chains.
+    shim_idle_chunks: BTreeMap<u32, u32>,
+    /// Chunks of silence after which an idle shim stops processing (tail hold).
+    shim_tail_chunks: u32,
     pub(crate) shim_link_l: Vec<f32>,
     pub(crate) shim_link_r: Vec<f32>,
 
@@ -205,6 +209,10 @@ impl Engine {
             shim_dry_r: Vec::new(),
             shim_chains_cache: Vec::new(),
             shim_processed: Vec::with_capacity(64),
+            shim_idle_chunks: BTreeMap::new(),
+            // 4 seconds of tail after the last nonzero input; enough for a
+            // long reverb/delay to decay before we stop feeding it zeros.
+            shim_tail_chunks: ((4.0 * p.sample_rate as f64) / VST_BLOCK as f64).max(1.0) as u32,
             shim_link_l: vec![0.0; VST_BLOCK as usize],
             shim_link_r: vec![0.0; VST_BLOCK as usize],
             vst_events_buf: Vec::with_capacity(128),

@@ -3,9 +3,28 @@
 use super::*;
 use crate::hosting::vst::ffi::VstHost;
 use crate::mixer::state::ShimKey;
+use crate::synth::SynthChain;
+
+/// Either an installed VST3 fallback or a native `.synth` role effect.
+/// Both go through the same chain routing and idle gating.
+pub(crate) enum ShimEffect {
+    Vst(VstHost),
+    Native(SynthChain),
+}
+
+impl ShimEffect {
+    /// The one effect-processing entry point used by both Halotext shims
+    /// and mixer insert chains.
+    pub(crate) fn process_inplace(&mut self, l: &mut [f32], r: &mut [f32]) {
+        match self {
+            ShimEffect::Vst(host) => host.process_inplace(l, r),
+            ShimEffect::Native(chain) => chain.process(l, r),
+        }
+    }
+}
 
 pub(crate) struct ShimHost {
-    pub(crate) host: VstHost,
+    pub(crate) effect: ShimEffect,
     pub(crate) mix: f64,
     pub(crate) gain: f64,
     pub(crate) pan: f64,
@@ -16,14 +35,14 @@ impl Engine {
         &mut self,
         id: u32,
         key: ShimKey,
-        host: VstHost,
+        effect: ShimEffect,
         mix: f64,
         gain: f64,
         pan: f64,
     ) {
         self.shim_meta.insert(id, key);
         self.shims.insert(id, ShimHost {
-            host,
+            effect,
             mix: mix.clamp(0.0, 1.0),
             gain,
             pan: pan.clamp(-1.0, 1.0),
@@ -65,6 +84,8 @@ impl Engine {
 
         let mut dry_l = std::mem::take(&mut self.shim_dry_l);
         let mut dry_r = std::mem::take(&mut self.shim_dry_r);
+        let mut idle = std::mem::take(&mut self.shim_idle_chunks);
+        let tail = self.shim_tail_chunks;
 
         let block = VST_BLOCK as usize;
         let num_chains = self.shim_chains_cache.len();
@@ -95,30 +116,47 @@ impl Engine {
                     let enabled = self.shim_meta.get(&shim_id)
                         .map_or(true, |key| self.mixer.is_shim_enabled(key));
                     if enabled {
-                        let Some(shim) = self.shims.get_mut(&shim_id) else { continue; };
                         let Some(buf) = self.shim_scratch.get_mut(&shim_id) else { continue; };
+                        let input = &buf.0[chunk_start..chunk_end];
+                        let input_r = &buf.1[chunk_start..chunk_end];
+                        let silent = input.iter().all(|s| *s == 0.0)
+                            && input_r.iter().all(|s| *s == 0.0);
+                        let n = idle.entry(shim_id).or_insert(0);
+                        if silent {
+                            *n = n.saturating_add(1);
+                        } else {
+                            *n = 0;
+                        }
 
-                        dry_l[chunk_start..chunk_end]
-                            .copy_from_slice(&buf.0[chunk_start..chunk_end]);
-                        dry_r[chunk_start..chunk_end]
-                            .copy_from_slice(&buf.1[chunk_start..chunk_end]);
+                        // Zero in → zero out for a linear effect.  After a tail
+                        // hold with no input, skip the plugin entirely so idle
+                        // channels don't spend CPU processing silence.
+                        if *n <= tail {
+                            let Some(shim) = self.shims.get_mut(&shim_id) else { continue; };
+                            let buf = self.shim_scratch.get_mut(&shim_id).unwrap();
 
-                        shim.host.process_inplace(
-                            &mut buf.0[chunk_start..chunk_end],
-                            &mut buf.1[chunk_start..chunk_end],
-                        );
+                            dry_l[chunk_start..chunk_end]
+                                .copy_from_slice(&buf.0[chunk_start..chunk_end]);
+                            dry_r[chunk_start..chunk_end]
+                                .copy_from_slice(&buf.1[chunk_start..chunk_end]);
 
-                        let mix = shim.mix as f32;
-                        let dry_amt = 1.0 - mix;
-                        let theta = ((shim.pan + 1.0) * std::f64::consts::FRAC_PI_4) as f32;
-                        let gl = (shim.gain as f32) * theta.cos();
-                        let gr = (shim.gain as f32) * theta.sin();
+                            shim.effect.process_inplace(
+                                &mut buf.0[chunk_start..chunk_end],
+                                &mut buf.1[chunk_start..chunk_end],
+                            );
 
-                        for j in chunk_start..chunk_end {
-                            buf.0[j] = dry_l[j] * dry_amt + buf.0[j] * mix;
-                            buf.1[j] = dry_r[j] * dry_amt + buf.1[j] * mix;
-                            buf.0[j] *= gl;
-                            buf.1[j] *= gr;
+                            let mix = shim.mix as f32;
+                            let dry_amt = 1.0 - mix;
+                            let theta = ((shim.pan + 1.0) * std::f64::consts::FRAC_PI_4) as f32;
+                            let gl = (shim.gain as f32) * theta.cos();
+                            let gr = (shim.gain as f32) * theta.sin();
+
+                            for j in chunk_start..chunk_end {
+                                buf.0[j] = dry_l[j] * dry_amt + buf.0[j] * mix;
+                                buf.1[j] = dry_r[j] * dry_amt + buf.1[j] * mix;
+                                buf.0[j] *= gl;
+                                buf.1[j] *= gr;
+                            }
                         }
                     }
 
@@ -150,5 +188,6 @@ impl Engine {
 
         self.shim_dry_l = dry_l;
         self.shim_dry_r = dry_r;
+        self.shim_idle_chunks = idle;
     }
 }

@@ -1,0 +1,16 @@
+# Role substitute for this missing effect; original plugin name kept for credit/provenance.
+# Not a bit-exact emulation; Circolate-native DSP filling the same role.
+synth 1
+
+name "Fruity Reeverb 2"
+author "circolate"
+license CC0
+origin "Circolate role substitute"
+credit "Fruity Reeverb 2 (Image-Line)"
+kind effect
+
+stage reverb
+  size 0.5
+  decay 0.6
+  damp 0.3
+  mix 0.25

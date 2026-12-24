@@ -1,0 +1,15 @@
+# Role substitute for this missing effect; original plugin name kept for credit/provenance.
+# Not a bit-exact emulation; Circolate-native DSP filling the same role.
+synth 1
+
+name "Fruity Filter"
+author "circolate"
+license CC0
+origin "Circolate role substitute"
+credit "Fruity Filter (Image-Line)"
+kind effect
+
+stage filter
+  kind lp
+  cutoff 12000
+  q 0.707

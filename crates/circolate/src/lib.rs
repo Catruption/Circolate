@@ -18,5 +18,6 @@ pub mod hosting;
 pub mod mixer;
 pub mod paths;
 pub mod player;
+pub mod synth;
 pub mod timing;
 pub mod tui;

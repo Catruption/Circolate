@@ -60,11 +60,13 @@ impl PluginTable {
         PluginTable { vst3, lv2, clap, vst2, roots }
     }
 
+    /// Resolve a plugin name to a *hostable* VST3 path.
+    ///
+    /// CLAP/LV2/VST2 are scanned for inventory, but Circolate only hosts
+    /// VST3.  Returning an unhostable path from resolution would advertise
+    /// playback support that fails at load time.
     pub fn find_any(&self, name: &str) -> Option<&PathBuf> {
-        find_in(&self.vst3, name)
-        .or_else(|| find_in(&self.vst2, name))
-        .or_else(|| find_in(&self.lv2, name))
-        .or_else(|| find_in(&self.clap, name))
+        self.find_vst3(name)
     }
 
     pub fn find_vst3(&self, name: &str) -> Option<&PathBuf> {
@@ -235,12 +237,12 @@ pub fn run(argv: &[String]) -> Result<()> {
 
     let idx = PluginTable::get();
 
-    print_group("VST3", &idx.vst3);
-    print_group("VST2", &idx.vst2);
-    print_group("LV2",  &idx.lv2);
-    print_group("CLAP", &idx.clap);
+    print_group("VST3", &idx.vst3, true);
+    print_group("VST2", &idx.vst2, false);
+    print_group("LV2",  &idx.lv2, false);
+    print_group("CLAP", &idx.clap, false);
 
-    println!("\n{} plugin(s) found", idx.total());
+    println!("\n{} plugin(s) found ({} hostable VST3)", idx.total(), idx.vst3.len());
     Ok(())
 }
 
@@ -257,18 +259,19 @@ fn explain(name: &str) -> Result<()> {
         println!("    {}", root.display());
     }
 
-    for (label, list) in [
-        ("VST3", &table.vst3),
-        ("VST2", &table.vst2),
-        ("LV2", &table.lv2),
-        ("CLAP", &table.clap),
+    for (label, list, hostable) in [
+        ("VST3", &table.vst3, true),
+        ("VST2", &table.vst2, false),
+        ("LV2", &table.lv2, false),
+        ("CLAP", &table.clap, false),
     ] {
         if let Some((path, kind)) = match_in(list, name) {
             let how = match kind {
                 MatchKind::Exact => "exact stem",
                 MatchKind::Normalized => "normalized name",
             };
-            println!("  result: {label} {} ({how})", path.display());
+            let status = if hostable { "hostable" } else { "discovery only — cannot load" };
+            println!("  result: {label} {} ({how}; {status})", path.display());
             return Ok(());
         }
     }
@@ -277,11 +280,12 @@ fn explain(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn print_group(label: &str, items: &[PathBuf]) {
+fn print_group(label: &str, items: &[PathBuf], hostable: bool) {
     if items.is_empty() {
         return;
     }
-    println!("{label} ({}):", items.len());
+    let note = if hostable { "hostable" } else { "discovery only" };
+    println!("{label} ({}) — {note}:", items.len());
     for p in items {
         println!("  {}", p.display());
     }
