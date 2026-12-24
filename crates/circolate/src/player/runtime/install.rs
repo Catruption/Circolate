@@ -20,6 +20,7 @@ use crate::deps::plugins::PluginTable;
 use crate::effects::EffectChain;
 use crate::mixer::state::ShimKey;
 use crate::hosting::plugin::PluginHost;
+use crate::hosting::vst::ffi::VstHost;
 use crate::paths;
 use crate::player::{self, Engine};
 
@@ -62,7 +63,7 @@ pub struct InstallReport {
 }
 
 /// The single engine setup entry point.
-pub(crate) fn install_all(
+pub fn install_all(
     engine: &mut Engine,
     project: &player::Project,
     opts: &InstallOptions<'_>,
@@ -132,7 +133,7 @@ fn vst_mixer_paths(project: &player::Project) -> HashMap<u16, String> {
     out
 }
 
-pub(crate) fn install_vst_hosts(
+pub fn install_vst_hosts(
     engine: &mut Engine,
     project: &player::Project,
     fallback_gain: f32,
@@ -176,13 +177,13 @@ pub(crate) fn install_vst_hosts(
             vinst.gain
         };
 
-        match PluginHost::load(&path, Some(&vinst.name), &vinst.state_bytes, project.sample_rate) {
+        match VstHost::load(path.to_str().unwrap_or(""), &vinst.state_bytes, project.sample_rate) {
             Ok(host) => {
                 let mixer_path = mixer_paths
                 .get(&vinst.iid)
                 .cloned()
                 .unwrap_or_else(|| name.clone());
-                engine.install_host_with_gain(vinst.iid, host, eff_gain);
+                engine.install_host_with_gain(vinst.iid, PluginHost::Vst3(host), eff_gain);
                 engine.register_part_path(vinst.iid, mixer_path.clone());
                 counts.loaded += 1;
                 crate::log_event!(
@@ -239,7 +240,7 @@ fn sf2_mixer_paths(project: &player::Project) -> HashMap<u16, String> {
     out
 }
 
-pub(crate) fn install_sf2_engines(
+pub fn install_sf2_engines(
     engine: &mut Engine,
     project: &player::Project,
     sf2_override: Option<&Path>,
@@ -302,7 +303,7 @@ pub(crate) fn install_sf2_engines(
 
 // ── master FX ─────────────────────────────────────────────────────────
 
-pub(crate) fn install_master_fx(engine: &mut Engine, project: &player::Project, disabled: bool) -> usize {
+pub fn install_master_fx(engine: &mut Engine, project: &player::Project, disabled: bool) -> usize {
     if disabled {
         return 0;
     }
@@ -390,7 +391,7 @@ fn resolve_effect_path(target: &str, share_dir: &Path) -> Option<PathBuf> {
     resolved
 }
 
-pub(crate) fn install_shims(
+pub fn install_shims(
     engine: &mut Engine,
     project: &player::Project,
     share_dir: Option<&Path>,
@@ -403,16 +404,15 @@ pub(crate) fn install_shims(
     if shims.is_empty() {
         return counts;
     }
-    let Some(share_dir) = share_dir else {
-        for shim in &shims {
-            counts.fail(format!("{}: no share dir", shim.target));
-        }
+    // Built-in .synth role effects are embedded, so a missing share dir only
+    // disables VST3 fallback resolution — native roles still install.
+    let share_dir = share_dir.unwrap_or_else(|| Path::new(""));
+    if share_dir.as_os_str().is_empty() {
         crate::log_event!(
             "player.install.shims_no_share",
             count: shims.len(),
         );
-        return counts;
-    };
+    }
     crate::log_event!(
         "player.install.shims_debug",
         body: format!(
@@ -455,6 +455,34 @@ pub(crate) fn install_shims(
             continue;
         }
 
+        // Prefer Circolate's own .synth role effect over a heavy VST3
+        // fallback for well-understood effect roles.  The original FL
+        // plugin reference stays intact in Halotext/fidelity.
+        // Set CIRCOLATE_VST_SHIMS=1 to opt back into VST3 fallbacks.
+        if let Some(def) = crate::synth::native_role_def(&shim.target) {
+            let chain = crate::synth::SynthChain::new(def, project.sample_rate as f32);
+            let id = next_shim_id;
+            next_shim_id += 1;
+            engine.install_shim(
+                id,
+                ShimKey { line: shim.line as u32, target: shim.target.clone() },
+                crate::player::engine::ShimEffect::Native(chain),
+                shim.mix,
+                (shim.gain / 100.0).clamp(0.0, 4.0),
+                shim.pan,
+            );
+            engine.attach_shim_line(shim.line as u32, id);
+            hosts_by_key.insert(key, id);
+            attached += 1;
+            crate::log_event!(
+                "player.install.shim_native",
+                id: format!("{:02}", id),
+                role: def.name.clone(),
+                target: shim.target.clone(),
+            );
+            continue;
+        }
+
         let path_opt = resolved_paths
         .entry(shim.target.clone())
         .or_insert_with(|| resolve_effect_path(&shim.target, share_dir));
@@ -465,7 +493,7 @@ pub(crate) fn install_shims(
             continue;
         };
 
-        let mut host = match PluginHost::load(path, Some(&shim.target), &[], project.sample_rate) {
+        let mut host = match VstHost::load(path.to_str().unwrap_or(""), &[], project.sample_rate) {
             Ok(h) => h,
             Err(e) => {
                 counts.fail(format!("{}: {:#}", shim.target, e));
@@ -500,7 +528,7 @@ pub(crate) fn install_shims(
         engine.install_shim(
             id,
             ShimKey { line: shim.line as u32, target: shim.target.clone() },
-            host,
+            crate::player::engine::ShimEffect::Vst(host),
             shim.mix,
             (shim.gain / 100.0).clamp(0.0, 4.0),
                             shim.pan,

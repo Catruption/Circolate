@@ -1,0 +1,13 @@
+# Role substitute for this missing effect; original plugin name kept for credit/provenance.
+# Not a bit-exact emulation; Circolate-native DSP filling the same role.
+synth 1
+
+name "Fruity Blood Overdrive"
+author "circolate"
+license CC0
+origin "Circolate role substitute"
+credit "Fruity Blood Overdrive (Image-Line)"
+kind effect
+
+stage drive
+  amount 0.35

@@ -11,4 +11,5 @@ pub mod inspect;
 pub mod measure;
 pub mod pick;
 pub mod play;
+pub mod synth;
 pub mod test;

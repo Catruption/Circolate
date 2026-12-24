@@ -1,0 +1,18 @@
+# Role substitute for this missing effect; original plugin name kept for credit/provenance.
+# Not a bit-exact emulation; Circolate-native DSP filling the same role.
+synth 1
+
+name "Effector"
+author "circolate"
+license CC0
+origin "Circolate role substitute"
+credit "Effector (Image-Line)"
+kind effect
+
+stage eq
+  low_db 0.0
+  mid_db 0.0
+  high_db 0.0
+stage limiter
+  ceiling 0.95
+  release 0.05

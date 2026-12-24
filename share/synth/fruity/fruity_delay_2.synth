@@ -1,0 +1,15 @@
+# Role substitute for this missing effect; original plugin name kept for credit/provenance.
+# Not a bit-exact emulation; Circolate-native DSP filling the same role.
+synth 1
+
+name "Fruity Delay 2"
+author "circolate"
+license CC0
+origin "Circolate role substitute"
+credit "Fruity Delay 2 (Image-Line)"
+kind effect
+
+stage delay
+  time 0.25
+  feedback 0.3
+  mix 0.25

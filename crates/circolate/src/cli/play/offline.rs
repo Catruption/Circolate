@@ -99,6 +99,9 @@ pub fn render_resolved(
         no_master_fx,
         sf2_override,
     );
+    if std::env::var_os("CIRCOLATE_PERF").is_some() {
+        eprintln!("perf: {:?}", crate::player::engine::perf::perf_snapshot());
+    }
     let (clipped, peak) = player::write_render(out, &l, &r, rate)?;
     let audio_secs = l.len() as f64 / rate as f64;
     let elapsed = t0.elapsed().as_secs_f64();

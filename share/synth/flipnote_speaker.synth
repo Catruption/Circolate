@@ -1,0 +1,35 @@
+# Native Circolate port of FlipnoteSpeaker's canonical DSP (src/flipnote_speaker.c).
+# Not a VST/LADSPA binary: one fixed Rust primitive with data-only controls.
+# Source: https://github.com/Catruption/flipnote-filter (ISC, Cashmere).
+synth 1
+
+name "Flipnote Speaker"
+author "circolate"
+license ISC
+origin "Circolate native port of FlipnoteSpeaker DSP"
+credit "FlipnoteSpeaker by Cashmere (DSi mic + IMA ADPCM crush)"
+kind effect
+
+stage flipnote_speaker
+  # Speaker preset 0..7: 0 bright phone, 1 desk/neutral (default),
+  # 2 distant/bass-cut, 3 clean/crush only, 4..7 fitted acoustic characters.
+  preset 1
+  # Fixed net mic gain (not auto-level); hiss is added before this.
+  drive_db 0.0
+  # Optional broadband mic noise; 0 = off by default.
+  hiss 0.0
+  # Output trim; Speaker 0 is roughly the real capture level relative to source.
+  out_db -6.0
+  # Hardware AGC is off; legacy RMS follower is optional.
+  auto_level 0
+  # Input envelope gate for hiss (5 ms attack / 80 ms release).
+  gate_db -45.0
+  # Acoustic EQ overrides: 0 = follow preset, negative = bypass, positive = Hz.
+  low_hz 0.0
+  high_hz 0.0
+  # Added to the preset's high-shelf gain.
+  presence_db 0.0
+  # Step-scaled ADPCM dither; 0 = off, 100 = fitted texture, 200 = extra grit.
+  sparkle 100.0
+  # 100 = hardware-style point sampling (HF folds down), 0 = ~3.7 kHz pre-filter.
+  alias 100.0

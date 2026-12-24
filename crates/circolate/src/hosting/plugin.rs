@@ -31,9 +31,7 @@ impl PluginHost {
     /// the name.
     pub fn load(path: &Path, plugin_name: Option<&str>, state: &[u8], sr: u32) -> Result<Self> {
         if is_clap_path(path) {
-            let id = crate::deps::plugins::PluginTable::get().clap_plugin_id(path, plugin_name);
-            let selector = id.as_deref().or(plugin_name);
-            ClapHost::load(path, selector, state, sr).map(PluginHost::Clap)
+            ClapHost::load(path, plugin_name, state, sr).map(PluginHost::Clap)
         } else {
             let path_str = path
                 .to_str()

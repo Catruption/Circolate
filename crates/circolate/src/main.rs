@@ -73,6 +73,9 @@ enum Command {
     Doctor   { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
     #[command(disable_help_flag = true)]
     Directories { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
+    /// Validate and build Circolate-native .synth effect definitions.
+    #[command(disable_help_flag = true)]
+    Synth { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
     /// Show the directory catalogue (alias for `doctor --dirs`).
     Paths,
     List,
@@ -164,6 +167,7 @@ fn main() -> Result<()> {
             Command::Install { args } => deps::setup::run_install(&args),
             Command::Doctor { args } => deps::doctor::run(&args),
             Command::Directories { args } => deps::setup::run_directories(&args),
+            Command::Synth { args } => cli::synth::run(&args),
             Command::Paths => deps::doctor::run(&["--dirs".to_string()]),
             Command::List => cmd_list(),
         };
@@ -263,7 +267,8 @@ impl Command {
             | Command::Sf2Smoke { args }
             | Command::Install { args }
             | Command::Doctor { args }
-            | Command::Directories { args } => Some(args),
+            | Command::Directories { args }
+            | Command::Synth { args } => Some(args),
             Command::Paths | Command::List => None,
         }
     }

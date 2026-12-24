@@ -1,0 +1,14 @@
+# Role substitute for this missing effect; original plugin name kept for credit/provenance.
+# Not a bit-exact emulation; Circolate-native DSP filling the same role.
+synth 1
+
+name "Fruity Compressor"
+author "circolate"
+license CC0
+origin "Circolate role substitute"
+credit "Fruity Compressor (Image-Line)"
+kind effect
+
+stage limiter
+  ceiling 0.95
+  release 0.05

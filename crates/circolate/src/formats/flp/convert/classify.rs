@@ -621,7 +621,6 @@ mod tests {
             lv2: Vec::new(),
             clap: Vec::new(),
             vst2: Vec::new(),
-            clap_entries: Vec::new(),
             roots: vec![PathBuf::from("/share/circolate/plugins")],
         };
 
