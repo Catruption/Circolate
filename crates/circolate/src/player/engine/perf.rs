@@ -23,7 +23,6 @@ pub(crate) struct Perf {
     pub(crate) fx_ns: AtomicU64,
     total_ns: AtomicU64,
     budget_ns: AtomicU64,
-    blocks: AtomicU64,
     worst_milli: AtomicU64,
     overruns: AtomicU64,
 }
@@ -35,7 +34,6 @@ pub(crate) static PERF: Perf = Perf {
     fx_ns: AtomicU64::new(0),
     total_ns: AtomicU64::new(0),
     budget_ns: AtomicU64::new(0),
-    blocks: AtomicU64::new(0),
     worst_milli: AtomicU64::new(0),
     overruns: AtomicU64::new(0),
 };
@@ -101,7 +99,6 @@ impl Perf {
         let total_ns = total.as_nanos() as u64;
         self.total_ns.fetch_add(total_ns, Relaxed);
         self.budget_ns.fetch_add(budget_ns, Relaxed);
-        self.blocks.fetch_add(1, Relaxed);
         if budget_ns > 0 {
             let milli = total_ns.saturating_mul(1000) / budget_ns;
             self.worst_milli.fetch_max(milli, Relaxed);
@@ -112,11 +109,9 @@ impl Perf {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PerfSnapshot {
     // ── audio render ──
-    pub(crate) blocks: u64,
     /// Average total render time / audio time.
     pub(crate) load: f32,
     /// Slowest single block, same units.
@@ -147,7 +142,6 @@ pub(crate) struct PerfSnapshot {
 }
 
 /// Counters since the last call (which are then reset).
-#[allow(dead_code)]
 pub(crate) fn perf_snapshot() -> PerfSnapshot {
     let budget = PERF.budget_ns.swap(0, Relaxed) as f64;
     let frac = |v: u64| if budget > 0.0 { (v as f64 / budget) as f32 } else { 0.0 };
@@ -167,7 +161,6 @@ pub(crate) fn perf_snapshot() -> PerfSnapshot {
     } else { 0.0 };
 
     PerfSnapshot {
-        blocks:   PERF.blocks.swap(0, Relaxed),
         load:     frac(PERF.total_ns.swap(0, Relaxed)),
         worst:    PERF.worst_milli.swap(0, Relaxed) as f32 / 1000.0,
         overruns: PERF.overruns.swap(0, Relaxed),

@@ -606,8 +606,6 @@ fn extract_embedded(
     Some(EmbeddedSample {
         wav: wav0,
          root_key: root0,
-         files_found,
-         raw_len: found[0].data.len(),
          all_zones,
     })
 }
@@ -623,6 +621,7 @@ mod tests {
             lv2: Vec::new(),
             clap: Vec::new(),
             vst2: Vec::new(),
+            clap_entries: Vec::new(),
             roots: vec![PathBuf::from("/share/circolate/plugins")],
         };
 

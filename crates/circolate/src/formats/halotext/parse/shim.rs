@@ -70,23 +70,8 @@ fn parse_effect_params(args: &str) -> Vec<ShimParam> {
 
 /// Parse one `@<...>` body into a `ShimEvent`.  `attached_call` is the
 /// index of the preceding call on the same BlockList line, or None if
-/// the shim stands alone.
-///
-/// Wet/dry default: call-attached shims default to fully wet (1.0),
-/// standalone shims to dry (0.0) until ramped.
-pub(crate) fn parse_shim_event(
-    inner: &str,
-    line: usize,
-    subs: u32,
-    attached_call: Option<usize>,
-) -> Option<ShimEvent> {
-    let default_mix = if attached_call.is_some() { 1.0 } else { 0.0 };
-    parse_shim_event_with_default(inner, line, subs, attached_call, default_mix)
-}
-
-/// Same as `parse_shim_event`, but the caller picks the default `◊`.
-/// Declaration-header shims have no call to attach to but are always
-/// wet, so they pass 1.0.
+/// the shim stands alone.  The caller picks the default `◊`: declaration-
+/// header shims pass 1.0.
 pub(crate) fn parse_shim_event_with_default(
     inner: &str,
     line: usize,

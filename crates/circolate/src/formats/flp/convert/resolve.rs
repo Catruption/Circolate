@@ -18,7 +18,7 @@ pub(super) enum Resolved {
         replaces: String,
         gain: f32,
         via_default: bool,
-        state: Option<PathBuf>, // <--- NEW
+        state: Option<PathBuf>,
     },
     Unresolved { name: String },
 }

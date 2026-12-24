@@ -252,11 +252,6 @@ pub(super) fn build(
     const GEN_DECAY_MOD_ENV: u16 = 28;
     const GEN_SUSTAIN_MOD_ENV: u16 = 29;
     const GEN_RELEASE_MOD_ENV: u16 = 30;
-    const GEN_DELAY_VOL_ENV: u16 = 33;
-    const GEN_ATTACK_VOL_ENV: u16 = 34;
-    const GEN_HOLD_VOL_ENV: u16 = 35;
-    const GEN_DECAY_VOL_ENV: u16 = 36;
-    const GEN_SUSTAIN_VOL_ENV: u16 = 37;
     const GEN_RELEASE_VOL_ENV: u16 = 38;
     const GEN_INSTRUMENT: u16 = 41;
     const GEN_KEY_RANGE: u16 = 43;

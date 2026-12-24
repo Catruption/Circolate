@@ -134,7 +134,7 @@ pub fn play_one(
         let initial_speed: i64 = if project.voice_count > 0 { 1 } else { 0 };
 
         let transport = Arc::new(Transport {
-        stereo_width: AtomicU32::new(project.stereo_width.to_bits()), // <--- NEW
+        stereo_width: AtomicU32::new(project.stereo_width.to_bits()),
             speed: AtomicI64::new(initial_speed),
                                  seek_to: AtomicI64::new(start),
                                  position: AtomicI64::new(start),
@@ -402,11 +402,13 @@ pub fn play_one(
         let _ = tui::restore(term);
         transport.stop.store(true, Ordering::Relaxed);
 
-        struct SendStream(cpal::Stream);
+        struct SendStream {
+            _stream: cpal::Stream,
+        }
         unsafe impl Send for SendStream {}
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let send_stream = SendStream(stream);
+        let send_stream = SendStream { _stream: stream };
         std::thread::spawn(move || {
             drop(send_stream);
             let _ = tx.send(());

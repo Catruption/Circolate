@@ -42,7 +42,7 @@ pub fn forced_from_config(mode: Option<&str>) -> Option<View> {
     }
 }
 
-pub fn draw(
+pub(crate) fn draw(
     f: &mut Frame<'_>,
     tp: &Transport,
     project: &Project,

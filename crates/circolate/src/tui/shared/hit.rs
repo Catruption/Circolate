@@ -291,7 +291,7 @@ fn seek_to_note(
     state.player.last_loop_check_measure = None;
 }
 
-pub fn dispatch(
+pub(crate) fn dispatch(
     action: HitAction,
     button: MouseButton,
     tp: &Arc<Transport>,

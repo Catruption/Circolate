@@ -1,0 +1,2776 @@
+//! Shape editor application: timeline canvas, inspector, and editor actions.
+
+use crate::audio::{downsample_waveform, AudioPlayer, LoadedAudio};
+use crate::model::*;
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use std::path::PathBuf;
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Listen,
+    Shape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    Shape,
+    Pattern(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstanceAction {
+    ResetOverrides,
+    MakeUnique,
+    PushToPattern,
+    EditPattern,
+    Delete,
+    Transpose(i32),
+}
+
+pub struct App {
+    project: Project,
+    mode: Mode,
+    scope: Scope,
+    active_property: Property,
+    selected: Option<usize>,
+    selected_instance: Option<usize>,
+    selected_section: Option<usize>,
+    playing: bool,
+    playhead_t: f32,
+    last_tick: Instant,
+    snap: bool,
+    status: String,
+    show_waveform: bool,
+    audio_path: String,
+    project_path: String,
+    fit_bars: i32,
+    dup_bars: i32,
+    loaded: Option<LoadedAudio>,
+    audio: AudioPlayer,
+    /// Visible timeline window, as normalized 0..1 positions.
+    view_start: f32,
+    view_end: f32,
+    undo_stack: Vec<Project>,
+    redo_stack: Vec<Project>,
+    /// Project state at the last committed undo step.
+    last_snapshot: Project,
+    /// State before a drag or text edit that is still in progress.
+    pending_undo: Option<Project>,
+    /// True while a text field has keyboard focus.
+    text_focus: bool,
+}
+
+impl App {
+    pub fn new() -> Self {
+        let project = Project::default();
+        let last_snapshot = project.clone();
+        let mut app = Self {
+            project,
+            mode: Mode::Shape,
+            scope: Scope::Shape,
+            active_property: Property::Pitch,
+            selected: Some(2),
+            selected_instance: None,
+            selected_section: None,
+            playing: false,
+            playhead_t: 0.0,
+            last_tick: Instant::now(),
+            snap: true,
+            status: "Drag points/handles. Double-click adds a point. Wheel zooms, Shift+wheel pans, F frames the selection, Ctrl+Z undoes. Load audio for waveform + detected tempo. Save/load the project as JSON.".to_owned(),
+            show_waveform: true,
+            audio_path: String::new(),
+            project_path: "shape-project.json".to_owned(),
+            fit_bars: 4,
+            dup_bars: 2,
+            loaded: None,
+            audio: AudioPlayer::new(),
+            view_start: 0.0,
+            view_end: 1.0,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_snapshot,
+            pending_undo: None,
+            text_focus: false,
+        };
+        if let Some(e) = &app.audio.error {
+            app.status = format!("{} (audio output unavailable: {e})", app.status);
+        }
+        app
+    }
+
+    // ── scope / model access ───────────────────────────────────────────
+
+    fn active_curves(&self) -> &Vec<Curve> {
+        match self.scope {
+            Scope::Shape => &self.project.curves,
+            Scope::Pattern(i) => self
+                .project
+                .patterns
+                .get(i)
+                .map(|p| &p.curves)
+                .unwrap_or(&self.project.curves),
+        }
+    }
+
+    fn active_cycles(&self) -> &Vec<Cycle> {
+        match self.scope {
+            Scope::Shape => &self.project.cycles,
+            Scope::Pattern(i) => self
+                .project
+                .patterns
+                .get(i)
+                .map(|p| &p.cycles)
+                .unwrap_or(&self.project.cycles),
+        }
+    }
+
+    fn active_curves_mut(&mut self) -> &mut Vec<Curve> {
+        match self.scope {
+            Scope::Shape => &mut self.project.curves,
+            Scope::Pattern(i) => {
+                if i < self.project.patterns.len() {
+                    &mut self.project.patterns[i].curves
+                } else {
+                    &mut self.project.curves
+                }
+            }
+        }
+    }
+
+    fn active_cycles_mut(&mut self) -> &mut Vec<Cycle> {
+        match self.scope {
+            Scope::Shape => &mut self.project.cycles,
+            Scope::Pattern(i) => {
+                if i < self.project.patterns.len() {
+                    &mut self.project.patterns[i].cycles
+                } else {
+                    &mut self.project.cycles
+                }
+            }
+        }
+    }
+
+    fn scope_bars(&self) -> f32 {
+        match self.scope {
+            Scope::Shape => self.project.bars.max(1) as f32,
+            Scope::Pattern(i) => self
+                .project
+                .patterns
+                .get(i)
+                .map(|p| p.length_bars.max(1.0))
+                .unwrap_or(1.0),
+        }
+    }
+
+    fn scope_label(&self) -> String {
+        match self.scope {
+            Scope::Shape => "song shape".to_owned(),
+            Scope::Pattern(i) => self
+                .project
+                .patterns
+                .get(i)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "pattern".to_owned()),
+        }
+    }
+
+    // ── geometry ───────────────────────────────────────────────────────
+
+    fn timeline_rect(&self, avail: Rect) -> Rect {
+        let left = avail.left() + 62.0;
+        let right = avail.right() - 24.0;
+        let top = avail.top() + 84.0;
+        let bottom = avail.bottom() - 88.0;
+        Rect::from_min_max(
+            Pos2::new(left, top),
+            Pos2::new(right, bottom.max(top + 120.0)),
+        )
+    }
+
+    fn region_strip_rect(&self, plot: Rect, avail: Rect) -> Rect {
+        Rect::from_min_max(
+            Pos2::new(plot.left(), plot.bottom() + 38.0),
+            Pos2::new(plot.right(), (plot.bottom() + 78.0).min(avail.bottom() - 6.0)),
+        )
+    }
+
+    fn view_span(&self) -> f32 {
+        (self.view_end - self.view_start).clamp(0.01, 1.0)
+    }
+
+    fn fit_view(&mut self) {
+        self.view_start = 0.0;
+        self.view_end = 1.0;
+    }
+
+    /// Zoom by `factor` (<1 zooms in) while keeping `focus` (normalized) in place.
+    fn zoom_at(&mut self, focus: f32, factor: f32) {
+        let old_span = self.view_span();
+        let span = (old_span * factor).clamp(0.01, 1.0);
+        let focus = focus.clamp(0.0, 1.0);
+        let rel = ((focus - self.view_start) / old_span).clamp(0.0, 1.0);
+        let start = (focus - rel * span).clamp(0.0, 1.0 - span);
+        self.view_start = start;
+        self.view_end = start + span;
+    }
+
+    fn pan_by(&mut self, delta: f32) {
+        let span = self.view_span();
+        let start = (self.view_start + delta).clamp(0.0, 1.0 - span);
+        self.view_start = start;
+        self.view_end = start + span;
+    }
+
+    fn frame_x(&mut self, x0: f32, x1: f32) {
+        let (a, b) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+        let pad = ((b - a) * 0.15).max(0.02);
+        let start = (a - pad).clamp(0.0, 1.0);
+        let end = (b + pad).clamp(0.0, 1.0);
+        let span = (end - start).clamp(0.02, 1.0);
+        let center = (start + end) * 0.5;
+        let start = (center - span * 0.5).clamp(0.0, 1.0 - span);
+        self.view_start = start;
+        self.view_end = start + span;
+    }
+
+    fn frame_selection(&mut self) {
+        if matches!(self.scope, Scope::Shape) {
+            if let Some(ii) = self.selected_instance {
+                if let Some(inst) = self.project.instances.get(ii) {
+                    let bars = self.project.bars.max(1) as f32;
+                    let len = self
+                        .project
+                        .patterns
+                        .get(inst.pattern)
+                        .map(|p| p.length_bars)
+                        .unwrap_or(1.0);
+                    self.frame_x(inst.start_bar / bars, (inst.start_bar + len) / bars);
+                    self.status = format!("Framed instance #{}.", ii + 1);
+                    return;
+                }
+            }
+        }
+        let prop = self.active_property;
+        let points = self.active_curves()[prop.index()].points.clone();
+        if let Some(i) = self.selected.filter(|&i| i < points.len()) {
+            let x0 = points[i.saturating_sub(1)].x;
+            let x1 = points[(i + 1).min(points.len().saturating_sub(1))].x;
+            self.frame_x(x0, x1);
+            self.status = "Framed selection.".to_owned();
+        } else if let Some(first) = points.first() {
+            let mut x0 = first.x;
+            let mut x1 = first.x;
+            for p in &points {
+                x0 = x0.min(p.x);
+                x1 = x1.max(p.x);
+            }
+            self.frame_x(x0, x1);
+            self.status = format!("Framed {} curve.", prop.name());
+        }
+    }
+
+    /// Screen x to normalized timeline position (clamped to the visible view).
+    fn x_to_norm(&self, plot: Rect, x: f32) -> f32 {
+        (self.view_start + ((x - plot.left()) / plot.width()).clamp(0.0, 1.0) * self.view_span())
+            .clamp(0.0, 1.0)
+    }
+
+    fn y_to_norm(&self, plot: Rect, y: f32) -> f32 {
+        ((y - plot.top()) / plot.height()).clamp(0.0, 1.0)
+    }
+
+    /// Normalized timeline position to screen x (not clamped; clipped by the painter).
+    fn norm_to_x(&self, plot: Rect, x: f32) -> f32 {
+        plot.left() + (x - self.view_start) / self.view_span() * plot.width()
+    }
+
+    fn norm_to_pos(&self, plot: Rect, x: f32, y: f32) -> Pos2 {
+        Pos2::new(
+            plot.left() + x * plot.width(),
+            plot.top() + y.clamp(0.0, 1.0) * plot.height(),
+        )
+    }
+
+    fn handle_pos(&self, plot: Rect, base: Pos2, h: V2) -> Pos2 {
+        base + Vec2::new(h.x * plot.width(), h.y * plot.height())
+    }
+
+    fn curve_polyline(&self, plot: Rect, curve: &Curve) -> Vec<Pos2> {
+        let pts = &curve.points;
+        let mut out = Vec::new();
+        if pts.is_empty() {
+            return out;
+        }
+        out.push(self.norm_to_pos(plot, pts[0].x, pts[0].y));
+        if pts.len() == 1 {
+            return out;
+        }
+        for w in pts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let p0 = self.norm_to_pos(plot, a.x, a.y);
+            let p1 = self.handle_pos(plot, p0, a.h2);
+            let p3 = self.norm_to_pos(plot, b.x, b.y);
+            let p2 = self.handle_pos(plot, p3, b.h1);
+            let steps = 28;
+            for i in 1..=steps {
+                let t = i as f32 / steps as f32;
+                out.push(cubic(p0, p1, p2, p3, t));
+            }
+        }
+        out
+    }
+
+    fn modulated_polyline(&self, plot: Rect, curve: &Curve, cycle: &Cycle, bars: f32, bpm: f32) -> Vec<Pos2> {
+        let cycles = (cycle.cycles_at_bar(self.view_end * bars, bpm)
+            - cycle.cycles_at_bar(self.view_start * bars, bpm))
+            .abs();
+        let n = ((cycles * 24.0).max(240.0) as usize).clamp(240, 2000);
+        let mut out = Vec::with_capacity(n + 1);
+        for i in 0..=n {
+            let x = self.view_start + (i as f32 / n as f32) * self.view_span();
+            let y = (eval_y(&curve.points, x) + cycle.offset_at(x, bars, bpm)).clamp(0.0, 1.0);
+            out.push(self.norm_to_pos(plot, x, y));
+        }
+        out
+    }
+
+    // ── transport ──────────────────────────────────────────────────────
+
+    fn total_seconds(&self) -> f32 {
+        if let Some(a) = &self.loaded {
+            return a.duration_s as f32;
+        }
+        let beats = self.project.bars as f32 * 4.0;
+        beats * 60.0 / self.project.bpm.max(1.0)
+    }
+
+    fn current_seconds(&self) -> f32 {
+        self.playhead_t * self.total_seconds()
+    }
+
+    fn audio_ready(&self) -> bool {
+        self.loaded.is_some() && self.audio.stream.is_some()
+    }
+
+    fn advance_playhead(&mut self, dt: f32) {
+        if !self.playing {
+            return;
+        }
+        if self.audio_ready() {
+            self.playhead_t = self.audio.position_norm();
+            return;
+        }
+        let total = self.total_seconds().max(0.001);
+        self.playhead_t += dt / total;
+        if self.playhead_t >= 1.0 {
+            self.playhead_t = self.playhead_t.rem_euclid(1.0);
+        }
+    }
+
+    fn toggle_play(&mut self) {
+        if self.audio_ready() {
+            if self.audio.is_playing() {
+                self.audio.pause();
+                self.playing = false;
+                self.status = "Paused.".to_owned();
+            } else {
+                self.audio.play();
+                self.playing = true;
+                self.status = "Playing audio.".to_owned();
+            }
+        } else {
+            self.playing = !self.playing;
+            self.status = if self.playing {
+                "Playing visual timeline (no audio output).".to_owned()
+            } else {
+                "Paused.".to_owned()
+            };
+        }
+    }
+
+    fn stop_playback(&mut self) {
+        self.audio.stop();
+        self.playing = false;
+        self.playhead_t = 0.0;
+    }
+
+    fn set_playhead(&mut self, t: f32) {
+        self.playhead_t = t.clamp(0.0, 1.0);
+        if self.audio_ready() {
+            self.audio.seek_norm(self.playhead_t);
+        }
+    }
+
+    fn load_audio(&mut self, path: PathBuf) {
+        match circolate::formats::audio::decode::decode_file(&path) {
+            Ok(decoded) => {
+                let duration_s = decoded.duration_s;
+                let rate = decoded.rate;
+                let (mins, maxs) = downsample_waveform(&decoded.mono, 900);
+                self.audio.set_samples(decoded.mono.clone(), rate);
+
+                // Tempo analysis -> events (use detected BPM for bar mapping).
+                let analysis = circolate::formats::audio::analyze::analyze_mono(
+                    &decoded.mono,
+                    rate as f64,
+                    circolate::formats::audio::analyze::DEFAULT_MIN_BPM,
+                    circolate::formats::audio::analyze::DEFAULT_MAX_BPM,
+                    decoded.duration_s,
+                );
+                if let Some(first) = analysis.splits.first() {
+                    self.project.bpm = first.bpm as f32;
+                }
+
+                let beats = duration_s as f32 * self.project.bpm / 60.0;
+                self.project.bars = ((beats / 4.0).ceil() as usize).clamp(1, 512);
+
+                self.project.events.clear();
+                for split in &analysis.splits {
+                    let bar = (split.time_s as f32 * self.project.bpm / 60.0) / 4.0;
+                    let label = match split.kind {
+                        circolate::formats::audio::analyze::SplitKind::Start => "start".to_owned(),
+                        circolate::formats::audio::analyze::SplitKind::Reset => "reset".to_owned(),
+                        circolate::formats::audio::analyze::SplitKind::Loop => "loop".to_owned(),
+                    };
+                    self.project.events.push(TempoEvent {
+                        bar: bar.clamp(0.0, self.project.bars as f32),
+                        bpm: split.bpm as f32,
+                        label,
+                    });
+                }
+                if self.project.events.is_empty() {
+                    self.project.events.push(TempoEvent {
+                        bar: 0.0,
+                        bpm: self.project.bpm,
+                        label: "tempo".to_owned(),
+                    });
+                }
+
+                let mut status = format!(
+                    "Loaded {} ({:.2}s, {} Hz) — {} tempo markers",
+                    path.display(),
+                    duration_s,
+                    rate,
+                    self.project.events.len()
+                );
+                if let Some(e) = &self.audio.error {
+                    status.push_str(&format!(" (preview audio unavailable: {e})"));
+                }
+                self.status = status;
+                self.audio_path = path.display().to_string();
+                self.loaded = Some(LoadedAudio {
+                    path,
+                    duration_s,
+                    rate,
+                    waveform_min: mins,
+                    waveform_max: maxs,
+                });
+                self.scope = Scope::Shape;
+                self.fit_view();
+                self.selected_section = None;
+                self.playhead_t = 0.0;
+                self.playing = false;
+            }
+            Err(e) => {
+                self.status = format!("Audio load failed: {e:#}");
+            }
+        }
+    }
+
+    // ── project save / load ────────────────────────────────────────────
+
+    fn save_project(&mut self) {
+        let path = self.project_path.trim().to_owned();
+        if path.is_empty() {
+            self.status = "Set a project path first.".to_owned();
+            return;
+        }
+        self.project.version = FORMAT_VERSION;
+        match self.project.to_json() {
+            Ok(json) => match std::fs::write(&path, json) {
+                Ok(()) => self.status = format!("Saved project to {path}"),
+                Err(e) => self.status = format!("Save failed: {e}"),
+            },
+            Err(e) => self.status = format!("Save failed: {e}"),
+        }
+    }
+
+    fn load_project(&mut self) {
+        let path = self.project_path.trim().to_owned();
+        if path.is_empty() {
+            self.status = "Set a project path first.".to_owned();
+            return;
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match Project::from_json(&text) {
+                Ok(project) => {
+                    self.project = project;
+                    self.mode = Mode::Shape;
+                    self.scope = Scope::Shape;
+                    self.active_property = Property::Pitch;
+                    self.selected = None;
+                    self.selected_instance = None;
+                    self.playing = false;
+                    self.playhead_t = 0.0;
+                    self.audio.stop();
+                    self.fit_view();
+                    self.selected_section = None;
+                    self.undo_stack.clear();
+                    self.redo_stack.clear();
+                    self.pending_undo = None;
+                    self.last_snapshot = self.project.clone();
+                    self.status = format!("Loaded project from {path}");
+                }
+                Err(e) => self.status = format!("Load failed: {e}"),
+            },
+            Err(e) => self.status = format!("Load failed: {e}"),
+        }
+    }
+
+    // ── editing actions ────────────────────────────────────────────────
+
+    fn add_point_at(&mut self, plot: Rect, pos: Pos2) {
+        let prop = self.active_property;
+        let bars = self.scope_bars();
+        let mut x = self.x_to_norm(plot, pos.x);
+        let y = self.y_to_norm(plot, pos.y);
+        if self.snap {
+            let step = 1.0 / (bars * 4.0);
+            x = (x / step).round() * step;
+        }
+        let x = x.clamp(0.0, 1.0);
+        let mut curve = self.active_curves()[prop.index()].clone();
+        curve.points.push(Point::new(x, y));
+        curve.sort();
+        curve.touch();
+        let sel = curve
+            .points
+            .iter()
+            .enumerate()
+            .min_by(|a, b| (a.1.x - x).abs().partial_cmp(&(b.1.x - x).abs()).unwrap())
+            .map(|(i, _)| i);
+        self.active_curves_mut()[prop.index()] = curve;
+        self.selected = sel;
+        self.status = format!(
+            "Added {} point at bar {:.2}",
+            prop.name(),
+            x * bars + 1.0
+        );
+    }
+
+    fn delete_selected_point(&mut self) {
+        if self.mode != Mode::Shape {
+            return;
+        }
+        let Some(i) = self.selected else { return };
+        let prop = self.active_property;
+        let mut curve = self.active_curves()[prop.index()].clone();
+        if curve.points.len() <= 2 || i == 0 || i + 1 >= curve.points.len() {
+            self.status = "Endpoints stay; select a middle point to delete.".to_owned();
+            return;
+        }
+        curve.points.remove(i);
+        curve.sort();
+        curve.touch();
+        self.active_curves_mut()[prop.index()] = curve;
+        self.selected = None;
+        self.status = format!("Deleted {} point {}.", prop.name(), i + 1);
+    }
+
+    fn reset_curve(&mut self) {
+        let prop = self.active_property;
+        self.active_curves_mut()[prop.index()].reset(prop);
+        self.selected = None;
+        self.status = format!("Reset {} to its default.", prop.name());
+    }
+
+    fn transpose(&mut self, semis: f32) {
+        if self.active_property != Property::Pitch {
+            return;
+        }
+        let dy = -semis / 24.0; // canvas spans two octaves
+        let curve = &mut self.active_curves_mut()[Property::Pitch.index()];
+        for p in &mut curve.points {
+            p.y = (p.y + dy).clamp(0.0, 1.0);
+        }
+        curve.touch();
+        self.status = format!("Transposed pitch {semis:+.0} semitones.");
+    }
+
+    fn mirror_contour(&mut self) {
+        let prop = self.active_property;
+        let def = prop.default_y();
+        let curve = &mut self.active_curves_mut()[prop.index()];
+        for p in &mut curve.points {
+            p.y = (2.0 * def - p.y).clamp(0.0, 1.0);
+        }
+        curve.touch();
+        self.status = format!("Mirrored {} contour.", prop.name());
+    }
+
+    fn scale_energy(&mut self, k: f32) {
+        let prop = self.active_property;
+        let def = prop.default_y();
+        let curve = &mut self.active_curves_mut()[prop.index()];
+        for p in &mut curve.points {
+            p.y = (def + (p.y - def) * k).clamp(0.0, 1.0);
+        }
+        curve.touch();
+        self.status = format!("Scaled {} energy x{k:.2}.", prop.name());
+    }
+
+    fn fit_to_bars(&mut self, n: f32) {
+        let n = n.round().clamp(1.0, 512.0);
+        let current = self.scope_bars();
+        let scale = current / n;
+        match self.scope {
+            Scope::Shape => self.project.bars = n as usize,
+            Scope::Pattern(i) => {
+                if let Some(p) = self.project.patterns.get_mut(i) {
+                    p.length_bars = n;
+                }
+            }
+        }
+        let prop = self.active_property;
+        let curve = &mut self.active_curves_mut()[prop.index()];
+        for p in &mut curve.points {
+            p.x = (p.x * scale).clamp(0.0, 1.0);
+        }
+        curve.sort();
+        curve.touch();
+        self.selected = None;
+        self.status = format!("Fitted {} to {n:.0} bars.", prop.name());
+    }
+
+    fn duplicate_every(&mut self, n_bars: f32) {
+        let total = self.scope_bars();
+        if n_bars <= 0.0 || n_bars >= total {
+            self.status = format!("Duplicate period must be shorter than the scope ({total:.0} bars).");
+            return;
+        }
+        let prop = self.active_property;
+        let orig = self.active_curves()[prop.index()].points.clone();
+        let period = n_bars / total;
+        let steps = ((n_bars * 4.0).round() as usize).max(4);
+        let repeats = (total / n_bars).ceil() as usize;
+        let mut pts: Vec<Point> = Vec::new();
+        for r in 0..repeats {
+            for i in 0..steps {
+                let x = (r as f32 + i as f32 / steps as f32) * period;
+                if x > 1.0 + 1e-4 {
+                    break;
+                }
+                let src_x = (i as f32 / steps as f32) * period;
+                let y = eval_y(&orig, src_x);
+                pts.push(Point::flat(x.clamp(0.0, 1.0), y));
+            }
+        }
+        if pts.len() < 2 {
+            return;
+        }
+        let last_y = pts.last().unwrap().y;
+        if pts.last().unwrap().x < 0.999 {
+            pts.push(Point::flat(1.0, last_y));
+        } else {
+            pts.last_mut().unwrap().x = 1.0;
+        }
+        let curve = &mut self.active_curves_mut()[prop.index()];
+        curve.points = pts;
+        curve.deviated = true;
+        curve.baked = false;
+        curve.pre_bake = None;
+        self.selected = None;
+        self.status = format!(
+            "Duplicated the first {n_bars:.0} bars of {} across the scope.",
+            prop.name()
+        );
+    }
+
+    fn make_unique(&mut self, ii: usize) {
+        let Some(inst) = self.project.instances.get(ii).cloned() else { return };
+        let Some(pat) = self.project.patterns.get(inst.pattern).cloned() else { return };
+        let mut new_pat = pat.clone();
+        new_pat.name = format!("{} (unique)", pat.name);
+        self.project.patterns.push(new_pat);
+        let new_idx = self.project.patterns.len() - 1;
+        if let Some(inst_mut) = self.project.instances.get_mut(ii) {
+            inst_mut.pattern = new_idx;
+        }
+        self.status = format!(
+            "Made instance #{} unique with new pattern {}.",
+            ii + 1,
+            self.project.patterns[new_idx].name
+        );
+    }
+
+    fn push_overrides_to_pattern(&mut self, ii: usize) {
+        let Some(inst) = self.project.instances.get(ii).cloned() else { return };
+        let Some(pat) = self.project.patterns.get_mut(inst.pattern) else { return };
+        let mut touched = false;
+        if let Some(t) = inst.overrides.transpose {
+            let c = &mut pat.curves[Property::Pitch.index()];
+            for p in &mut c.points {
+                p.y = (p.y - t / 24.0).clamp(0.0, 1.0);
+            }
+            c.deviated = true;
+            touched = true;
+        }
+        if let Some(v) = inst.overrides.volume {
+            let c = &mut pat.curves[Property::Volume.index()];
+            for p in &mut c.points {
+                p.y = (p.y - v / 40.0).clamp(0.0, 1.0);
+            }
+            c.deviated = true;
+            touched = true;
+        }
+        if let Some(cu) = inst.overrides.cutoff {
+            let c = &mut pat.curves[Property::Cutoff.index()];
+            for p in &mut c.points {
+                p.y = (p.y - cu / 100.0).clamp(0.0, 1.0);
+            }
+            c.deviated = true;
+            touched = true;
+        }
+        if let Some(pn) = inst.overrides.pan {
+            let c = &mut pat.curves[Property::Pan.index()];
+            for p in &mut c.points {
+                p.y = (p.y - pn * 0.4).clamp(0.0, 1.0);
+            }
+            c.deviated = true;
+            touched = true;
+        }
+        let not_curve_data = inst.overrides.instrument.is_some()
+            || inst.overrides.sample.is_some()
+            || !inst.overrides.attachments.is_empty();
+        if let Some(inst_mut) = self.project.instances.get_mut(ii) {
+            inst_mut.overrides.reset();
+        }
+        self.status = match (touched, not_curve_data) {
+            (true, true) => "Pushed transpose/volume/pan/cutoff into the pattern curves. Instrument/sample/attachment overrides cannot live on a pattern, so they were cleared.".to_owned(),
+            (true, false) => "Pushed transpose/volume/pan/cutoff overrides into the pattern; overrides cleared.".to_owned(),
+            (false, true) => "Cleared overrides (instrument/sample/attachments are not curve data, so there was nothing to push).".to_owned(),
+            (false, false) => "No overrides to push.".to_owned(),
+        };
+    }
+
+    fn delete_pattern(&mut self, i: usize) {
+        if i >= self.project.patterns.len() {
+            return;
+        }
+        let name = self.project.patterns[i].name.clone();
+        self.project.patterns.remove(i);
+        let before = self.project.instances.len();
+        self.project.instances.retain(|inst| inst.pattern != i);
+        for inst in &mut self.project.instances {
+            if inst.pattern > i {
+                inst.pattern -= 1;
+            }
+        }
+        let removed_instances = before - self.project.instances.len();
+        self.scope = Scope::Shape;
+        self.selected = None;
+        self.selected_instance = None;
+        self.fit_view();
+        self.status = format!(
+            "Deleted pattern '{name}' ({removed_instances} instance(s) removed)."
+        );
+    }
+
+    // ── undo / redo ────────────────────────────────────────────────────
+
+    fn after_history(&mut self) {
+        self.pending_undo = None;
+        if let Scope::Pattern(i) = self.scope {
+            if i >= self.project.patterns.len() {
+                self.scope = Scope::Shape;
+                self.selected = None;
+            }
+        }
+        let n = self.active_curves()[self.active_property.index()].points.len();
+        if self.selected.is_some_and(|i| i >= n) {
+            self.selected = None;
+        }
+        if self.selected_instance.is_some_and(|i| i >= self.project.instances.len()) {
+            self.selected_instance = None;
+        }
+        if self.selected_section.is_some_and(|i| i >= self.project.sections.len()) {
+            self.selected_section = None;
+        }
+    }
+
+    fn undo(&mut self) {
+        let before = if let Some(pending) = self.pending_undo.take() {
+            Some(pending)
+        } else {
+            self.undo_stack.pop()
+        };
+        let Some(before) = before else {
+            self.status = "Nothing to undo.".to_owned();
+            return;
+        };
+        let current = std::mem::replace(&mut self.project, before);
+        self.redo_stack.push(current);
+        self.last_snapshot = self.project.clone();
+        self.after_history();
+        self.status = "Undo.".to_owned();
+    }
+
+    fn redo(&mut self) {
+        let Some(next) = self.redo_stack.pop() else {
+            self.status = "Nothing to redo.".to_owned();
+            return;
+        };
+        let current = std::mem::replace(&mut self.project, next);
+        self.undo_stack.push(current);
+        self.last_snapshot = self.project.clone();
+        self.after_history();
+        self.status = "Redo.".to_owned();
+    }
+
+    /// Turn every finished edit (including drags and text edits) into one undo step.
+    fn commit_undo(&mut self, ctx: &egui::Context) {
+        if self.project == self.last_snapshot {
+            return;
+        }
+        let in_progress = ctx.input(|i| {
+            i.pointer.any_down()
+                || i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: true, .. })
+                })
+        });
+        if in_progress {
+            if self.pending_undo.is_none() {
+                self.pending_undo = Some(self.last_snapshot.clone());
+            }
+        } else {
+            let before = self
+                .pending_undo
+                .take()
+                .unwrap_or_else(|| self.last_snapshot.clone());
+            self.undo_stack.push(before);
+            if self.undo_stack.len() > 128 {
+                self.undo_stack.remove(0);
+            }
+            self.redo_stack.clear();
+            self.last_snapshot = self.project.clone();
+        }
+    }
+
+    // ── drawing: static layers ─────────────────────────────────────────
+
+    fn draw_grid(&self, ui: &mut egui::Ui, plot: Rect, bars: usize) {
+        let painter = ui.painter_at(plot.expand2(Vec2::new(70.0, 40.0)));
+        let grid = Color32::from_rgb(42, 49, 56);
+        let bar = Color32::from_rgb(68, 78, 90);
+        let text = Color32::from_rgb(150, 163, 174);
+
+        let note_names = ["C6", "B5", "A5", "G5", "F5", "E5", "D5", "C5", "C4"];
+        for i in 0..=8 {
+            let t = i as f32 / 8.0;
+            let y = plot.top() + t * plot.height();
+            painter.line_segment(
+                [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+                Stroke::new(1.0_f32, grid),
+            );
+            painter.text(
+                Pos2::new(plot.left() - 38.0, y - 7.0),
+                egui::Align2::LEFT_TOP,
+                note_names[i],
+                egui::FontId::proportional(10.0),
+                text,
+            );
+        }
+
+        let bars = bars.max(1);
+        let bar_px = plot.width() / (bars as f32 * self.view_span());
+        let beat_px = bar_px / 4.0;
+        let mut last_label_x = f32::NEG_INFINITY;
+        for b in 0..=bars {
+            let x = self.norm_to_x(plot, b as f32 / bars as f32);
+            if x < plot.left() - 1.0 || x > plot.right() + 1.0 {
+                continue;
+            }
+            painter.line_segment(
+                [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+                Stroke::new(1.2_f32, bar),
+            );
+            if x - last_label_x >= 18.0 {
+                painter.text(
+                    Pos2::new(x + 4.0, plot.bottom() + 4.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{}", b + 1),
+                    egui::FontId::proportional(11.0),
+                    text,
+                );
+                last_label_x = x;
+            }
+            if b < bars && beat_px >= 9.0 {
+                for beat in 1..4 {
+                    let beat_x =
+                        self.norm_to_x(plot, (b as f32 + beat as f32 / 4.0) / bars as f32);
+                    if beat_x < plot.left() || beat_x > plot.right() {
+                        continue;
+                    }
+                    painter.line_segment(
+                        [Pos2::new(beat_x, plot.top()), Pos2::new(beat_x, plot.bottom())],
+                        Stroke::new(1.0_f32, grid),
+                    );
+                }
+            }
+        }
+    }
+
+    fn draw_waveform(&self, ui: &mut egui::Ui, plot: Rect) {
+        if !self.show_waveform || !matches!(self.scope, Scope::Shape) {
+            return;
+        }
+        let painter = ui.painter_at(plot);
+        let mid = plot.center().y;
+        let amp = plot.height() * 0.36;
+
+        if let Some(audio) = &self.loaded {
+            let n = audio.waveform_min.len().max(1);
+            let color = Color32::from_rgba_unmultiplied(126, 160, 122, 70);
+            for i in 0..n {
+                let t0 = i as f32 / n as f32;
+                let t1 = (i + 1) as f32 / n as f32;
+                let x0 = self.norm_to_x(plot, t0);
+                let x1 = self.norm_to_x(plot, t1);
+                if x1 < plot.left() || x0 > plot.right() {
+                    continue;
+                }
+                let x0 = x0.max(plot.left());
+                let x1 = x1.min(plot.right());
+                let y0 = mid - audio.waveform_max[i] * amp;
+                let y1 = mid - audio.waveform_min[i] * amp;
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(x0, y0.min(y1)),
+                        Pos2::new(x1.max(x0 + 1.0), y0.max(y1)),
+                    ),
+                    0.0,
+                    color,
+                );
+            }
+            painter.text(
+                Pos2::new(plot.left() + 6.0, plot.top() + 6.0),
+                egui::Align2::LEFT_TOP,
+                format!(
+                    "waveform: {}",
+                    audio
+                        .path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("audio")
+                ),
+                egui::FontId::proportional(10.0),
+                Color32::from_rgba_unmultiplied(170, 190, 170, 170),
+            );
+        } else {
+            // placeholder
+            let n = 400;
+            let span = self.view_span();
+            let mut pts = Vec::with_capacity(n);
+            for i in 0..n {
+                let t = self.view_start + (i as f32 / (n - 1) as f32) * span;
+                let a = 18.0
+                    + 22.0 * (t * std::f32::consts::PI * 1.2).sin()
+                    + 8.0 * (t * std::f32::consts::PI * 9.0).sin();
+                let y = mid
+                    + (t * std::f32::consts::PI * 56.0).sin()
+                        * a
+                        * (0.45 + 0.55 * (t * std::f32::consts::PI * 2.0).sin());
+                let x = self.norm_to_x(plot, t);
+                pts.push(Pos2::new(x, y.clamp(plot.top() + 8.0, plot.bottom() - 8.0)));
+            }
+            painter.add(egui::Shape::line(
+                pts,
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(126, 139, 122, 70)),
+            ));
+            painter.text(
+                Pos2::new(plot.left() + 6.0, plot.top() + 6.0),
+                egui::Align2::LEFT_TOP,
+                "faint waveform/context behind (load audio to replace)",
+                egui::FontId::proportional(10.0),
+                Color32::from_rgba_unmultiplied(150, 163, 174, 140),
+            );
+        }
+    }
+
+    fn draw_instances(&mut self, ui: &mut egui::Ui, plot: Rect) {
+        if !matches!(self.scope, Scope::Shape) {
+            return;
+        }
+        let bars = self.project.bars.max(1) as f32;
+        let lanes = self.project.lanes();
+        if lanes.is_empty() {
+            return;
+        }
+        let span = self.view_span();
+        let painter = ui.painter_at(plot.expand(4.0));
+        let row_h = 20.0;
+        let top = plot.top() + 26.0;
+
+        for (li, lane) in lanes.iter().enumerate() {
+            let y0 = top + li as f32 * (row_h + 4.0);
+            if y0 + row_h > plot.bottom() {
+                break;
+            }
+            let rect = Rect::from_min_max(
+                Pos2::new(plot.left(), y0),
+                Pos2::new(plot.right(), y0 + row_h),
+            );
+            painter.rect_filled(rect, 3.0, Color32::from_rgba_unmultiplied(30, 36, 42, 120));
+            painter.text(
+                Pos2::new(plot.left() + 4.0, y0 + 4.0),
+                egui::Align2::LEFT_TOP,
+                lane,
+                egui::FontId::proportional(10.0),
+                Color32::from_rgb(120, 135, 148),
+            );
+        }
+
+        let editing = self.mode == Mode::Shape;
+        let mut drag_to: Option<(usize, f32)> = None;
+        let mut clicked: Option<usize> = None;
+        let mut menu_action: Option<(usize, InstanceAction)> = None;
+        for (ii, inst) in self.project.instances.iter().enumerate() {
+            let Some(pat) = self.project.patterns.get(inst.pattern) else { continue };
+            let Some(li) = lanes.iter().position(|l| l == &inst.lane) else { continue };
+            let y0 = top + li as f32 * (row_h + 4.0);
+            if y0 + row_h > plot.bottom() {
+                continue;
+            }
+            let x0 = self.norm_to_x(plot, inst.start_bar / bars);
+            let x1 = self.norm_to_x(plot, (inst.start_bar + pat.length_bars) / bars);
+            if x1 < plot.left() || x0 > plot.right() {
+                continue;
+            }
+            let raw_rect = Rect::from_min_max(
+                Pos2::new(x0, y0),
+                Pos2::new(x1.max(x0 + 14.0), y0 + row_h),
+            );
+            let hit = raw_rect.intersect(plot.expand2(Vec2::new(2.0, 2.0)));
+            let selected = self.selected_instance == Some(ii);
+            let sense = if editing {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            };
+            let resp = ui.interact(hit, ui.id().with(("inst", ii)), sense);
+            if resp.clicked() {
+                clicked = Some(ii);
+            }
+            if resp.dragged() {
+                let delta = resp.drag_delta();
+                let raw = inst.start_bar + delta.x / plot.width() * bars * span;
+                let snapped = if self.snap { raw.round() } else { raw };
+                drag_to = Some((ii, snapped.clamp(0.0, (bars - 1.0).max(0.0))));
+            }
+            if editing {
+                resp.context_menu(|ui| {
+                    ui.label(format!("instance #{} ({})", ii + 1, pat.name));
+                    if ui.button("Reset overrides").clicked() {
+                        menu_action = Some((ii, InstanceAction::ResetOverrides));
+                        ui.close_menu();
+                    }
+                    if ui.button("Make unique").clicked() {
+                        menu_action = Some((ii, InstanceAction::MakeUnique));
+                        ui.close_menu();
+                    }
+                    if ui.button("Push overrides to pattern").clicked() {
+                        menu_action = Some((ii, InstanceAction::PushToPattern));
+                        ui.close_menu();
+                    }
+                    if ui.button("Edit pattern").clicked() {
+                        menu_action = Some((ii, InstanceAction::EditPattern));
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Transpose +1").clicked() {
+                        menu_action = Some((ii, InstanceAction::Transpose(1)));
+                        ui.close_menu();
+                    }
+                    if ui.button("Transpose -1").clicked() {
+                        menu_action = Some((ii, InstanceAction::Transpose(-1)));
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Delete instance").clicked() {
+                        menu_action = Some((ii, InstanceAction::Delete));
+                        ui.close_menu();
+                    }
+                });
+            }
+            let hue = lane_color(li);
+            let fill = Color32::from_rgba_unmultiplied(
+                hue[0],
+                hue[1],
+                hue[2],
+                if selected { 150 } else { 80 },
+            );
+            painter.rect_filled(raw_rect, 4.0, fill);
+            painter.rect_stroke(
+                raw_rect,
+                4.0,
+                Stroke::new(
+                    if selected { 2.0_f32 } else { 1.0_f32 },
+                    if selected {
+                        Color32::from_rgb(255, 235, 170)
+                    } else {
+                        Color32::from_rgb(hue[0], hue[1], hue[2])
+                    },
+                ),
+            );
+            painter.text(
+                Pos2::new(raw_rect.left() + 6.0, raw_rect.top() + 4.0),
+                egui::Align2::LEFT_TOP,
+                &pat.name,
+                egui::FontId::proportional(11.0),
+                Color32::from_rgb(235, 240, 244),
+            );
+            let chips = inst.overrides.chips();
+            if !chips.is_empty() {
+                let text = chips.join(" · ");
+                let chip_w = (text.chars().count() as f32 * 5.6 + 10.0).min(raw_rect.width() - 4.0);
+                let chip_rect = Rect::from_min_size(
+                    Pos2::new(raw_rect.right() - chip_w - 3.0, raw_rect.top() + 3.0),
+                    Vec2::new(chip_w, 14.0),
+                );
+                painter.rect_filled(chip_rect, 3.0, Color32::from_rgba_unmultiplied(90, 60, 20, 220));
+                painter.text(
+                    chip_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::proportional(9.0),
+                    Color32::from_rgb(255, 215, 140),
+                );
+            }
+        }
+
+        if let Some((ii, bar)) = drag_to {
+            if let Some(inst) = self.project.instances.get_mut(ii) {
+                if inst.start_bar != bar {
+                    inst.start_bar = bar;
+                    self.status = format!("Instance #{} -> bar {:.2}", ii + 1, bar + 1.0);
+                }
+            }
+        }
+        if let Some(ii) = clicked {
+            self.selected_instance = Some(ii);
+            if let Some(inst) = self.project.instances.get(ii) {
+                let name = self
+                    .project
+                    .patterns
+                    .get(inst.pattern)
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("?");
+                self.status = format!("Selected instance #{} ({name} on {}). Right-click for quick actions.", ii + 1, inst.lane);
+            }
+        }
+        if let Some((ii, action)) = menu_action {
+            self.selected_instance = Some(ii);
+            match action {
+                InstanceAction::ResetOverrides => {
+                    if let Some(inst) = self.project.instances.get_mut(ii) {
+                        inst.overrides.reset();
+                        self.status = format!("Instance #{}: overrides reset.", ii + 1);
+                    }
+                }
+                InstanceAction::MakeUnique => self.make_unique(ii),
+                InstanceAction::PushToPattern => self.push_overrides_to_pattern(ii),
+                InstanceAction::EditPattern => {
+                    if let Some(inst) = self.project.instances.get(ii) {
+                        let pat = inst.pattern;
+                        let name = self
+                            .project
+                            .patterns
+                            .get(pat)
+                            .map(|p| p.name.clone())
+                            .unwrap_or_else(|| "?".to_owned());
+                        self.scope = Scope::Pattern(pat);
+                        self.selected = None;
+                        self.selected_section = None;
+                        self.fit_view();
+                        self.status = format!("Editing pattern {name}.");
+                    }
+                }
+                InstanceAction::Delete => {
+                    if ii < self.project.instances.len() {
+                        self.project.instances.remove(ii);
+                        self.selected_instance = None;
+                        self.status = format!("Deleted instance #{}.", ii + 1);
+                    }
+                }
+                InstanceAction::Transpose(d) => {
+                    if let Some(inst) = self.project.instances.get_mut(ii) {
+                        let cur = inst.overrides.transpose.unwrap_or(0.0);
+                        inst.overrides.transpose = Some((cur + d as f32).clamp(-24.0, 24.0));
+                        self.status = format!("Instance #{} transpose override {:+.0}.", ii + 1, cur + d as f32);
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_event_strip(&mut self, ui: &mut egui::Ui, plot: Rect) {
+        if !matches!(self.scope, Scope::Shape) {
+            return;
+        }
+        let row_h = 20.0;
+        let row_top = plot.top() - 30.0 - row_h;
+        let painter = ui.painter_at(Rect::from_min_max(
+            Pos2::new(plot.left() - 40.0, row_top - 18.0),
+            Pos2::new(plot.right() + 4.0, plot.top() - 24.0),
+        ));
+        let editing = self.mode == Mode::Shape;
+        painter.text(
+            Pos2::new(plot.left(), row_top - 16.0),
+            egui::Align2::LEFT_TOP,
+            if editing {
+                "Song/Event strip: shared, measure-attached (tempo/markers). Drag a chip to move it."
+            } else {
+                "Song/Event strip: shared, measure-attached (tempo/markers)."
+            },
+            egui::FontId::proportional(10.0),
+            Color32::from_rgb(120, 132, 143),
+        );
+
+        let bars = self.project.bars.max(1) as f32;
+        let span = self.view_span();
+        let mut drag_to: Option<(usize, f32)> = None;
+        for i in 0..self.project.events.len() {
+            let (bar0, bpm, label) = {
+                let ev = &self.project.events[i];
+                (ev.bar, ev.bpm, ev.label.clone())
+            };
+            let x = self.norm_to_x(plot, bar0 / bars);
+            if x < plot.left() - 37.0 || x > plot.right() + 37.0 {
+                continue;
+            }
+            let rect =
+                Rect::from_center_size(Pos2::new(x, row_top + row_h * 0.5), Vec2::new(74.0, row_h));
+            let resp = if editing {
+                ui.interact(rect, ui.id().with(("ev", i)), Sense::click_and_drag())
+            } else {
+                ui.interact(rect, ui.id().with(("ev", i)), Sense::hover())
+            };
+            if resp.dragged() {
+                let delta = resp.drag_delta();
+                let bar = (bar0 + delta.x / plot.width() * bars * span).clamp(0.0, bars);
+                let bar = if self.snap { (bar * 4.0).round() / 4.0 } else { bar };
+                drag_to = Some((i, bar));
+            }
+            let color = if resp.hovered() || resp.dragged() {
+                Color32::from_rgb(255, 210, 120)
+            } else {
+                Color32::from_rgb(210, 170, 90)
+            };
+            painter.rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(70, 55, 20, 180));
+            painter.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, color));
+            painter.text(
+                Pos2::new(rect.left() + 5.0, rect.top() + 4.0),
+                egui::Align2::LEFT_TOP,
+                format!("{} {:.0}", label, bpm),
+                egui::FontId::proportional(10.0),
+                color,
+            );
+            painter.line_segment(
+                [Pos2::new(x, row_top + row_h), Pos2::new(x, plot.top() - 24.0)],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(210, 170, 90, 50)),
+            );
+        }
+        if let Some((i, bar)) = drag_to {
+            if let Some(ev) = self.project.events.get_mut(i) {
+                ev.bar = bar;
+                self.status = format!("Tempo marker {} -> bar {:.2}", i + 1, bar + 1.0);
+            }
+        }
+    }
+
+    fn draw_sections(&mut self, ui: &mut egui::Ui, plot: Rect) {
+        if !matches!(self.scope, Scope::Shape) {
+            return;
+        }
+        let strip = Rect::from_min_max(
+            Pos2::new(plot.left(), plot.top() - 24.0),
+            Pos2::new(plot.right(), plot.top() - 4.0),
+        );
+        let painter = ui.painter_at(strip);
+        let editing = self.mode == Mode::Shape;
+        if self.project.sections.is_empty() {
+            painter.text(
+                Pos2::new(plot.left() + 4.0, strip.top() + 4.0),
+                egui::Align2::LEFT_TOP,
+                "sections: none (add one in the inspector)",
+                egui::FontId::proportional(10.0),
+                Color32::from_rgb(90, 104, 116),
+            );
+            return;
+        }
+        let bars = self.project.bars.max(1) as f32;
+        let mut clicked: Option<usize> = None;
+        for (i, sec) in self.project.sections.iter().enumerate() {
+            let x0 = self.norm_to_x(plot, sec.start_bar / bars).max(plot.left());
+            let x1 = self.norm_to_x(plot, sec.end_bar / bars).min(plot.right());
+            if x1 - x0 < 2.0 {
+                continue;
+            }
+            let rect = Rect::from_min_max(
+                Pos2::new(x0 + 1.0, strip.top()),
+                Pos2::new(x1 - 1.0, strip.bottom()),
+            );
+            let resp = if editing {
+                ui.interact(rect, ui.id().with(("section", i)), Sense::click())
+            } else {
+                ui.interact(rect, ui.id().with(("section", i)), Sense::hover())
+            };
+            if resp.clicked() {
+                clicked = Some(i);
+            }
+            let selected = self.selected_section == Some(i);
+            let (fill, stroke, text) = if sec.loop_block {
+                (
+                    Color32::from_rgba_unmultiplied(84, 76, 140, 90),
+                    Color32::from_rgb(170, 160, 255),
+                    Color32::from_rgb(220, 216, 255),
+                )
+            } else {
+                (
+                    Color32::from_rgba_unmultiplied(40, 52, 62, 120),
+                    Color32::from_rgb(90, 110, 126),
+                    Color32::from_rgb(180, 196, 210),
+                )
+            };
+            let fill = if resp.hovered() {
+                Color32::from_rgba_unmultiplied(
+                    fill.r(),
+                    fill.g(),
+                    fill.b(),
+                    (fill.a() as u16 + 30).min(255) as u8,
+                )
+            } else {
+                fill
+            };
+            painter.rect_filled(rect, 3.0, fill);
+            painter.rect_stroke(
+                rect,
+                3.0,
+                Stroke::new(
+                    if selected { 1.8_f32 } else { 1.0_f32 },
+                    if selected {
+                        Color32::from_rgb(255, 235, 170)
+                    } else {
+                        stroke
+                    },
+                ),
+            );
+            if rect.width() > 30.0 {
+                let label = if sec.loop_block {
+                    format!("{}  [loop]", sec.name)
+                } else {
+                    sec.name.clone()
+                };
+                painter.text(
+                    Pos2::new(rect.left() + 6.0, rect.top() + 4.0),
+                    egui::Align2::LEFT_TOP,
+                    label,
+                    egui::FontId::proportional(10.0),
+                    text,
+                );
+            }
+        }
+        if let Some(i) = clicked {
+            self.selected_section = Some(i);
+            if let Some(sec) = self.project.sections.get(i) {
+                self.status = format!(
+                    "Section '{}' (bars {:.2}-{:.2}). Edit it in the inspector.",
+                    sec.name,
+                    sec.start_bar + 1.0,
+                    sec.end_bar + 1.0
+                );
+            }
+        }
+    }
+
+    fn draw_regions(&mut self, ui: &mut egui::Ui, plot: Rect, avail: Rect) {
+        if !matches!(self.scope, Scope::Shape) {
+            return;
+        }
+        let strip = self.region_strip_rect(plot, avail);
+        let painter = ui.painter_at(Rect::from_min_max(
+            Pos2::new(strip.left() - 4.0, strip.top() - 18.0),
+            Pos2::new(strip.right() + 4.0, strip.bottom() + 4.0),
+        ));
+        let editing = self.mode == Mode::Shape;
+        painter.text(
+            Pos2::new(strip.left(), strip.top() - 16.0),
+            egui::Align2::LEFT_TOP,
+            if editing {
+                "source regions: click cycles the source, right-click toggles retrigger; the shape keeps going underneath"
+            } else {
+                "source regions (shape continues underneath)"
+            },
+            egui::FontId::proportional(10.0),
+            Color32::from_rgb(150, 163, 174),
+        );
+
+        let mut clicked: Option<usize> = None;
+        let mut toggled: Option<usize> = None;
+        let bars = self.project.bars.max(1) as f32;
+        for (i, r) in self.project.regions.iter().enumerate() {
+            let x0 = self.norm_to_x(plot, r.start_bar / bars).max(plot.left());
+            let x1 = self.norm_to_x(plot, r.end_bar / bars).min(plot.right());
+            if x1 - x0 < 2.0 {
+                continue;
+            }
+            let rect = Rect::from_min_max(
+                Pos2::new(x0 + 1.0, strip.top()),
+                Pos2::new(x1 - 1.0, strip.bottom()),
+            );
+            let sense = if editing { Sense::click() } else { Sense::hover() };
+            let resp = ui.interact(rect, ui.id().with(("region", i)), sense);
+            if resp.clicked() {
+                clicked = Some(i);
+            }
+            if editing && resp.secondary_clicked() {
+                toggled = Some(i);
+            }
+            let fill = if resp.hovered() {
+                let c = region_color(r.kind);
+                Color32::from_rgba_unmultiplied(
+                    c.r(),
+                    c.g(),
+                    c.b(),
+                    (c.a() as u16 + 25).min(255) as u8,
+                )
+            } else {
+                region_color(r.kind)
+            };
+            painter.rect_filled(rect, 4.0, fill);
+            painter.rect_stroke(
+                rect,
+                4.0,
+                Stroke::new(1.0_f32, region_stroke(r.kind)),
+            );
+            painter.text(
+                Pos2::new(rect.left() + 8.0, rect.top() + 7.0),
+                egui::Align2::LEFT_TOP,
+                r.kind.name(),
+                egui::FontId::proportional(12.0),
+                Color32::from_rgb(220, 228, 234),
+            );
+            painter.text(
+                Pos2::new(rect.left() + 8.0, rect.top() + 24.0),
+                egui::Align2::LEFT_TOP,
+                format!(
+                    "bars {}-{} · {}",
+                    r.start_bar as usize + 1,
+                    r.end_bar as usize + 1,
+                    if r.retrigger { "retrigger" } else { "continue" }
+                ),
+                egui::FontId::proportional(10.0),
+                Color32::from_rgb(150, 163, 174),
+            );
+        }
+
+        if let Some(i) = clicked {
+            if let Some(r) = self.project.regions.get_mut(i) {
+                r.kind = r.kind.cycle();
+                self.status = format!("Region {}: {}", i + 1, r.kind.name());
+            }
+        }
+        if let Some(i) = toggled {
+            if let Some(r) = self.project.regions.get_mut(i) {
+                r.retrigger = !r.retrigger;
+                self.status = format!(
+                    "Region {} boundary: {}",
+                    i + 1,
+                    if r.retrigger { "retrigger voice" } else { "continue voice" }
+                );
+            }
+        }
+    }
+
+    // ── drawing: curves ────────────────────────────────────────────────
+
+    fn draw_curves(&mut self, ui: &mut egui::Ui, plot: Rect) {
+        let bars = self.scope_bars();
+        let bpm = self.project.bpm;
+        let span = self.view_span();
+        let active = self.active_property;
+        let listen = self.mode == Mode::Listen;
+        let painter = ui.painter_at(plot.expand(10.0));
+
+        let curves_snapshot: Vec<Curve> = Property::ALL
+            .iter()
+            .map(|&p| self.active_curves()[p.index()].clone())
+            .collect();
+        let cycles_snapshot: Vec<Cycle> = Property::ALL
+            .iter()
+            .map(|&p| self.active_cycles()[p.index()].clone())
+            .collect();
+
+        // Ghosts: non-active changed properties (or every changed property in Listen mode).
+        for prop in Property::ALL {
+            let show = if listen {
+                curves_snapshot[prop.index()].deviated
+            } else {
+                prop != active && curves_snapshot[prop.index()].deviated
+            };
+            if !show {
+                continue;
+            }
+            if prop == Property::Resonance {
+                let cutoff = &curves_snapshot[Property::Cutoff.index()];
+                let cutoff_samples = self.curve_polyline(plot, cutoff);
+                draw_resonance_glow(&painter, &cutoff_samples, &curves_snapshot[prop.index()], 0.4);
+            } else {
+                let samples = self.curve_polyline(plot, &curves_snapshot[prop.index()]);
+                draw_property_shape(&painter, plot, prop, &samples, 0.35);
+            }
+        }
+
+        if listen {
+            return;
+        }
+
+        let idx = active.index();
+        let mut curve = curves_snapshot[idx].clone();
+        let cycle = cycles_snapshot[idx].clone();
+
+        // Active property in its own visual language.
+        if active == Property::Resonance {
+            let cutoff = &curves_snapshot[Property::Cutoff.index()];
+            let cutoff_samples = self.curve_polyline(plot, cutoff);
+            painter.add(egui::Shape::line(
+                cutoff_samples.clone(),
+                Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(190, 150, 255, 90)),
+            ));
+            draw_resonance_glow(&painter, &cutoff_samples, &curve, 1.0);
+        } else {
+            let samples = self.curve_polyline(plot, &curve);
+            draw_property_shape(&painter, plot, active, &samples, 1.0);
+        }
+
+        // Procedural cycle preview (when not baked into points).
+        if cycle.enabled && !curve.baked {
+            let mod_samples = self.modulated_polyline(plot, &curve, &cycle, bars, bpm);
+            let [r, g, b] = active.rgb();
+            painter.add(egui::Shape::line(
+                mod_samples,
+                Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(r, g, b, 190)),
+            ));
+            painter.text(
+                Pos2::new(plot.right() - 60.0, plot.bottom() - 18.0),
+                egui::Align2::LEFT_TOP,
+                format!("cycle ({})", cycle.mode.name()),
+                egui::FontId::proportional(10.0),
+                Color32::from_rgba_unmultiplied(r, g, b, 200),
+            );
+        }
+
+        let n = curve.points.len();
+        let handle_color = Color32::from_rgb(255, 191, 105);
+        let handle_line = Color32::from_rgba_unmultiplied(255, 191, 105, 120);
+        let mut changed = false;
+        for i in 0..n {
+            let p = curve.points[i];
+            let ppos = self.norm_to_pos(plot, p.x, p.y);
+            let h1 = self.handle_pos(plot, ppos, p.h1);
+            let h2 = self.handle_pos(plot, ppos, p.h2);
+            let selected = self.selected == Some(i);
+            if ppos.x < plot.left() - 16.0 || ppos.x > plot.right() + 16.0 {
+                continue;
+            }
+
+            if i > 0 {
+                painter.line_segment([ppos, h1], Stroke::new(1.0_f32, handle_line));
+                let r = Rect::from_center_size(h1, Vec2::splat(14.0));
+                let resp = ui.interact(r, ui.id().with(("h1", i)), Sense::drag());
+                if resp.dragged() {
+                    self.selected = Some(i);
+                    let d = resp.drag_delta();
+                    curve.points[i].h1.x =
+                        (curve.points[i].h1.x + d.x / plot.width() * span).clamp(-0.5, 0.0);
+                    curve.points[i].h1.y =
+                        (curve.points[i].h1.y + d.y / plot.height()).clamp(-0.5, 0.5);
+                    changed = true;
+                }
+                painter.circle_filled(h1, 4.5, handle_color);
+            }
+            if i + 1 < n {
+                painter.line_segment([ppos, h2], Stroke::new(1.0_f32, handle_line));
+                let r = Rect::from_center_size(h2, Vec2::splat(14.0));
+                let resp = ui.interact(r, ui.id().with(("h2", i)), Sense::drag());
+                if resp.dragged() {
+                    self.selected = Some(i);
+                    let d = resp.drag_delta();
+                    curve.points[i].h2.x =
+                        (curve.points[i].h2.x + d.x / plot.width() * span).clamp(0.0, 0.5);
+                    curve.points[i].h2.y =
+                        (curve.points[i].h2.y + d.y / plot.height()).clamp(-0.5, 0.5);
+                    changed = true;
+                }
+                painter.circle_filled(h2, 4.5, handle_color);
+            }
+
+            let pr = Rect::from_center_size(ppos, Vec2::splat(18.0));
+            let resp = ui.interact(pr, ui.id().with(("pt", i)), Sense::click_and_drag());
+            if resp.dragged() {
+                self.selected = Some(i);
+                let d = resp.drag_delta();
+                curve.points[i].x =
+                    (curve.points[i].x + d.x / plot.width() * span).clamp(0.0, 1.0);
+                curve.points[i].y =
+                    (curve.points[i].y + d.y / plot.height()).clamp(0.0, 1.0);
+                if self.snap && !resp.dragged_by(egui::PointerButton::Secondary) {
+                    let step = 1.0 / (bars * 8.0);
+                    curve.points[i].x = (curve.points[i].x / step).round() * step;
+                }
+                if i == 0 {
+                    curve.points[i].x = 0.0;
+                }
+                if i + 1 == n {
+                    curve.points[i].x = 1.0;
+                }
+                changed = true;
+            }
+            if resp.clicked() {
+                self.selected = Some(i);
+            }
+            let [r, g, b] = active.rgb();
+            let color = if selected {
+                Color32::from_rgb(235, 248, 255)
+            } else {
+                Color32::from_rgb(r, g, b)
+            };
+            painter.circle_filled(ppos, 6.5, color);
+            painter.circle_stroke(ppos, 6.5, Stroke::new(1.5_f32, Color32::from_rgb(20, 28, 34)));
+        }
+
+        if changed {
+            curve.touch();
+        }
+        if ui.input(|i| i.pointer.any_released()) {
+            if let Some(sel) = self.selected {
+                let sx = curve.points.get(sel).map(|p| p.x).unwrap_or(0.0);
+                curve.sort();
+                self.selected = curve
+                    .points
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| {
+                        (a.1.x - sx)
+                            .abs()
+                            .partial_cmp(&(b.1.x - sx).abs())
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|(i, _)| i);
+            } else {
+                curve.sort();
+            }
+        }
+        self.active_curves_mut()[idx] = curve;
+    }
+
+    fn draw_playhead(&mut self, ui: &mut egui::Ui, plot: Rect) {
+        let x = self.norm_to_x(plot, self.playhead_t);
+        if x < plot.left() - 10.0 || x > plot.right() + 10.0 {
+            return;
+        }
+        let painter = ui.painter_at(Rect::from_min_max(
+            Pos2::new(plot.left() - 10.0, plot.top() - 2.0),
+            Pos2::new(plot.right() + 10.0, plot.bottom() + 76.0),
+        ));
+        painter.line_segment(
+            [Pos2::new(x, plot.top() + 2.0), Pos2::new(x, plot.bottom() + 72.0)],
+            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 220, 120, 180)),
+        );
+        let tri = vec![
+            Pos2::new(x - 7.0, plot.top() + 2.0),
+            Pos2::new(x + 7.0, plot.top() + 2.0),
+            Pos2::new(x, plot.top() + 13.0),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            tri,
+            Color32::from_rgb(255, 220, 120),
+            Stroke::NONE,
+        ));
+
+        let handle =
+            Rect::from_center_size(Pos2::new(x, plot.top() + 8.0), Vec2::new(18.0, 18.0));
+        let resp = ui.interact(handle, ui.id().with("playhead"), Sense::drag());
+        if resp.dragged() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                self.set_playhead(self.x_to_norm(plot, pos.x));
+            }
+        }
+    }
+
+    fn handle_canvas_input(&mut self, ui: &mut egui::Ui, plot: Rect) {
+        // Wheel zooms around the pointer; Shift+wheel or horizontal wheel pans.
+        if ui.rect_contains_pointer(plot) {
+            let (scroll, shift, pointer) = ui.input(|i| {
+                (i.raw_scroll_delta, i.modifiers.shift, i.pointer.hover_pos())
+            });
+            if scroll.y.abs() > 0.01 {
+                if shift {
+                    self.pan_by(-scroll.y / plot.width() * self.view_span());
+                } else if let Some(pos) = pointer {
+                    let focus = self.x_to_norm(plot, pos.x);
+                    let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
+                    self.zoom_at(focus, factor);
+                }
+            } else if scroll.x.abs() > 0.01 {
+                self.pan_by(scroll.x / plot.width() * self.view_span());
+            }
+        }
+
+        let resp = ui.interact(plot, ui.id().with("canvas"), Sense::click());
+        if resp.double_clicked() {
+            if self.mode == Mode::Shape {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    self.add_point_at(plot, pos);
+                }
+            }
+        } else if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if (pos.y - plot.top()).abs() < 12.0 {
+                    let t = self.x_to_norm(plot, pos.x);
+                    self.set_playhead(t);
+                    self.status = format!(
+                        "Playhead: bar {:.2}",
+                        t * self.scope_bars() + 1.0
+                    );
+                } else {
+                    self.selected = None;
+                    self.selected_instance = None;
+                    self.selected_section = None;
+                }
+            }
+        }
+    }
+
+    // ── inspector ──────────────────────────────────────────────────────
+
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Inspector");
+        ui.label(if self.mode == Mode::Listen {
+            "Listen: playback and inspection. Transport, ruler, playhead and audio are shared with Shape."
+        } else {
+            "Shape: drag points/handles. One active property at a time; defaults stay hidden until changed."
+        });
+        ui.separator();
+
+        // Project save / load.
+        ui.label("Project (editor-native JSON)");
+        ui.horizontal(|ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.project_path)
+                    .desired_width(170.0)
+                    .hint_text("shape-project.json"),
+            );
+            if resp.has_focus() {
+                self.text_focus = true;
+            }
+            if ui.button("Save").clicked() {
+                self.save_project();
+            }
+            if ui.button("Load").clicked() {
+                self.load_project();
+            }
+        });
+        ui.small(format!(
+            "v{}  {} bars  {:.0} BPM  {} patterns  {} instances",
+            FORMAT_VERSION,
+            self.project.bars,
+            self.project.bpm,
+            self.project.patterns.len(),
+            self.project.instances.len()
+        ));
+        ui.horizontal(|ui| {
+            ui.label("BPM");
+            ui.add(
+                egui::DragValue::new(&mut self.project.bpm)
+                    .clamp_range(30.0..=300.0)
+                    .speed(0.2),
+            );
+            if matches!(self.scope, Scope::Shape) {
+                ui.label("Bars");
+                let mut bars = self.project.bars as i32;
+                if ui
+                    .add(egui::DragValue::new(&mut bars).clamp_range(1..=512))
+                    .changed()
+                {
+                    self.project.bars = bars.clamp(1, 512) as usize;
+                }
+            }
+        });
+        ui.separator();
+
+        // Audio.
+        ui.label("Audio (decode + BPM analysis via circolate core)");
+        ui.horizontal(|ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.audio_path)
+                    .desired_width(180.0)
+                    .hint_text("path/to/audio.ogg"),
+            );
+            if resp.has_focus() {
+                self.text_focus = true;
+            }
+            if ui.button("Load").clicked() {
+                let p = PathBuf::from(self.audio_path.trim());
+                if !self.audio_path.trim().is_empty() {
+                    self.load_audio(p);
+                }
+            }
+        });
+        if let Some(a) = &self.loaded {
+            ui.small(format!("{} Hz  {:.2}s", a.rate, a.duration_s));
+            let mut volume = self.audio.volume();
+            if ui
+                .add(egui::Slider::new(&mut volume, 0.0..=1.0).text("preview volume"))
+                .changed()
+            {
+                self.audio.set_volume(volume);
+            }
+        }
+        if let Some(e) = &self.audio.error {
+            ui.small(format!("audio preview: {e}"));
+        }
+        ui.separator();
+
+                // Transport.
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(if self.playing { "Pause" } else { "Play" }).clicked() {
+                self.toggle_play();
+            }
+            if ui.button("Stop").clicked() {
+                self.stop_playback();
+                self.status = "Stopped.".to_owned();
+            }
+            if ui
+                .add_enabled(!self.undo_stack.is_empty(), egui::Button::new("Undo"))
+                .on_hover_text("Ctrl+Z")
+                .clicked()
+            {
+                self.undo();
+            }
+            if ui
+                .add_enabled(!self.redo_stack.is_empty(), egui::Button::new("Redo"))
+                .on_hover_text("Ctrl+Shift+Z / Ctrl+Y")
+                .clicked()
+            {
+                self.redo();
+            }
+            ui.checkbox(&mut self.snap, "snap");
+            ui.checkbox(&mut self.show_waveform, "waveform");
+        });
+        let bars = self.scope_bars();
+        let beat = self.playhead_t * bars * 4.0;
+        let bar = (beat / 4.0).floor() as usize + 1;
+        let beat_in_bar = (beat % 4.0).floor() as usize + 1;
+        let tick = ((beat % 1.0) * 4.0).floor() as usize;
+        let seconds = if matches!(self.scope, Scope::Shape) {
+            self.current_seconds()
+        } else {
+            self.playhead_t * (bar.max(1) as f32 * 4.0) * 60.0 / self.project.bpm.max(1.0)
+        };
+        ui.monospace(format!(
+            "pos {:03}.{}.{}  {:06.2}s  {:.1} BPM",
+            bar, beat_in_bar, tick, seconds, self.project.bpm
+        ));
+        ui.horizontal_wrapped(|ui| {
+            let focus = self.playhead_t;
+            if ui.button("-").on_hover_text("Zoom out").clicked() {
+                self.zoom_at(focus, 1.25);
+            }
+            if ui.button("+").on_hover_text("Zoom in").clicked() {
+                self.zoom_at(focus, 0.8);
+            }
+            if ui.button("Fit").on_hover_text("Show the whole scope").clicked() {
+                self.fit_view();
+            }
+            if ui.button("Frame").on_hover_text("Frame the selection (F)").clicked() {
+                self.frame_selection();
+            }
+            ui.small(format!(
+                "bars {:.1}-{:.1} ({:.1}x)",
+                self.view_start * bars + 1.0,
+                self.view_end * bars + 1.0,
+                1.0 / self.view_span()
+            ));
+        });
+
+        if self.mode == Mode::Shape {
+            self.inspector_shape(ui);
+        }
+
+        ui.separator();
+        ui.small("Notes: instruments get lanes/regions; song-wide things belong on the measure event strip. Halotext import/export is still a next step.");
+    }
+
+    fn inspector_shape(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        // Scope selector.
+        ui.label("Edit scope");
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(self.scope == Scope::Shape, "song shape")
+                .clicked()
+            {
+                self.scope = Scope::Shape;
+                self.selected = None;
+                self.selected_section = None;
+                self.fit_view();
+            }
+            for i in 0..self.project.patterns.len() {
+                let name = self.project.patterns[i].name.clone();
+                if ui
+                    .selectable_label(self.scope == Scope::Pattern(i), name)
+                    .clicked()
+                {
+                    self.scope = Scope::Pattern(i);
+                    self.selected = None;
+                    self.selected_section = None;
+                    self.fit_view();
+                }
+            }
+        });
+        if let Scope::Pattern(i) = self.scope {
+            if i < self.project.patterns.len() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Pattern name");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.project.patterns[i].name)
+                            .desired_width(120.0),
+                    );
+                    if resp.has_focus() {
+                        self.text_focus = true;
+                    }
+                    ui.label("bars");
+                    ui.add(
+                        egui::DragValue::new(&mut self.project.patterns[i].length_bars)
+                            .clamp_range(1.0..=64.0)
+                            .speed(0.25),
+                    );
+                });
+                if ui.button("Delete pattern").clicked() {
+                    self.delete_pattern(i);
+                }
+            }
+        }
+
+        // Property selector.
+        ui.separator();
+        ui.label("Property (one active; others are ghosts when changed)");
+        let prop_info: Vec<(Property, bool, bool)> = Property::ALL
+            .iter()
+            .map(|&p| {
+                let c = &self.active_curves()[p.index()];
+                (p, c.deviated, c.baked)
+            })
+            .collect();
+        ui.horizontal_wrapped(|ui| {
+            for (prop, deviated, baked) in prop_info {
+                let mut label = prop.name().to_owned();
+                if deviated {
+                    label.push_str(" •");
+                }
+                if baked {
+                    label.push_str(" (baked)");
+                }
+                if ui
+                    .selectable_label(self.active_property == prop, label)
+                    .clicked()
+                {
+                    self.active_property = prop;
+                    self.selected = None;
+                }
+            }
+        });
+
+        // Point readout + macros.
+        if let Some(i) = self.selected {
+            if let Some(p) = self.active_curves()[self.active_property.index()]
+                .points
+                .get(i)
+            {
+                let scope_bars = self.scope_bars();
+                ui.small(format!(
+                    "Selected point {}: bar {:.2}, value {:.2}",
+                    i + 1,
+                    p.x * scope_bars + 1.0,
+                    1.0 - p.y
+                ));
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if self.active_property == Property::Pitch {
+                if ui.button("Transpose -1").clicked() {
+                    self.transpose(-1.0);
+                }
+                if ui.button("Transpose +1").clicked() {
+                    self.transpose(1.0);
+                }
+            }
+            if ui.button("Mirror contour").clicked() {
+                self.mirror_contour();
+            }
+            if ui.button("Energy x0.8").clicked() {
+                self.scale_energy(0.8);
+            }
+            if ui.button("Energy x1.25").clicked() {
+                self.scale_energy(1.25);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Fit to");
+            ui.add(egui::DragValue::new(&mut self.fit_bars).clamp_range(1..=64));
+            if ui.button("bars").clicked() {
+                self.fit_to_bars(self.fit_bars as f32);
+            }
+            ui.label("Dup every");
+            ui.add(egui::DragValue::new(&mut self.dup_bars).clamp_range(1..=32));
+            if ui.button("bars").clicked() {
+                self.duplicate_every(self.dup_bars as f32);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Add point").clicked() {
+                let prop = self.active_property;
+                let bars = self.scope_bars();
+                let mut curve = self.active_curves()[prop.index()].clone();
+                curve.points.push(Point::new(0.5, prop.default_y()));
+                curve.sort();
+                curve.touch();
+                self.active_curves_mut()[prop.index()] = curve;
+                self.status = format!("Added {} point at bar {:.2}", prop.name(), bars * 0.5 + 1.0);
+            }
+            if ui.button("Reset curve").clicked() {
+                self.reset_curve();
+            }
+        });
+
+        // Cycles / modulation.
+        ui.separator();
+        let prop = self.active_property;
+        let idx = prop.index();
+        ui.label(format!("Cycles / modulation — {}", prop.name()));
+        let mut cyc = self.active_cycles()[idx].clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut cyc.enabled, "enabled");
+            egui::ComboBox::from_id_source("cycle_mode")
+                .selected_text(cyc.mode.name())
+                .show_ui(ui, |ui| {
+                    for m in CycleMode::ALL {
+                        ui.selectable_value(&mut cyc.mode, m, m.name());
+                    }
+                });
+            egui::ComboBox::from_id_source("cycle_unit")
+                .selected_text(cyc.rate_unit.name())
+                .show_ui(ui, |ui| {
+                    for u in [RateUnit::Beats, RateUnit::Hz] {
+                        ui.selectable_value(&mut cyc.rate_unit, u, u.name());
+                    }
+                });
+        });
+        if cyc.rate_unit != self.active_cycles()[idx].rate_unit {
+            // Keep roughly the same speed when switching between beats and Hz.
+            let bpm = self.project.bpm.max(1.0);
+            cyc.rate_beats = match cyc.rate_unit {
+                RateUnit::Hz => (bpm / (60.0 * cyc.rate_beats.max(0.01))).clamp(0.05, 20.0),
+                RateUnit::Beats => (bpm / (60.0 * cyc.rate_beats.max(0.001))).clamp(0.25, 16.0),
+            };
+        }
+        match cyc.rate_unit {
+            RateUnit::Beats => {
+                ui.add(egui::Slider::new(&mut cyc.rate_beats, 0.25..=16.0).text("rate (beats per cycle)"));
+            }
+            RateUnit::Hz => {
+                ui.add(egui::Slider::new(&mut cyc.rate_beats, 0.05..=20.0).text("rate (Hz)"));
+            }
+        }
+        ui.add(egui::Slider::new(&mut cyc.depth, 0.0..=0.5).text("depth"));
+        ui.add(egui::Slider::new(&mut cyc.phase, 0.0..=1.0).text("phase"));
+        ui.add(egui::Slider::new(&mut cyc.asymmetry, 0.05..=0.95).text("asymmetry"));
+        ui.horizontal_wrapped(|ui| {
+            let scope_bars = self.scope_bars();
+            let mut use_end = cyc.end_bar.is_some();
+            if ui.checkbox(&mut use_end, "end bar").changed() {
+                cyc.end_bar = if use_end { Some(scope_bars) } else { None };
+            }
+            if let Some(end) = cyc.end_bar.as_mut() {
+                ui.add(egui::DragValue::new(end).clamp_range(0.0..=scope_bars).speed(0.1));
+            }
+            ui.checkbox(&mut cyc.fade_out, "fade-out");
+        });
+        self.active_cycles_mut()[idx] = cyc.clone();
+        let baked = self.active_curves()[idx].baked;
+        ui.horizontal_wrapped(|ui| {
+            if !baked {
+                let can_bake = cyc.enabled;
+                if ui
+                    .add_enabled(can_bake, egui::Button::new("Bake to points"))
+                    .clicked()
+                {
+                    let bars = self.scope_bars();
+                    let bpm = self.project.bpm;
+                    let name = self.active_property.name();
+                    {
+                        let curve = &mut self.active_curves_mut()[idx];
+                        curve.bake(&cyc, bars, bpm);
+                    }
+                    self.selected = None;
+                    self.status = format!(
+                        "Baked {name} cycles into editable points (non-destructive; Unbake restores)."
+                    );
+                }
+            } else if ui.button("Unbake").clicked() {
+                self.active_curves_mut()[idx].unbake();
+                self.selected = None;
+                self.status = format!("Unbaked {}: original points restored.", prop.name());
+            }
+            if baked {
+                ui.small("baked: cycle is kept but not applied");
+            }
+        });
+
+        // Patterns & instances.
+        ui.separator();
+        ui.label("Patterns & instances");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("+ Pattern").clicked() {
+                let idx = self.project.patterns.len();
+                let name = format!("pattern {}", (b'A' + (idx as u8 % 26)) as char);
+                self.project.patterns.push(Pattern::new(name, 4.0));
+                self.scope = Scope::Pattern(idx);
+                self.selected = None;
+                self.selected_section = None;
+                self.fit_view();
+                self.status = format!("Added pattern #{} and switched to it.", idx + 1);
+            }
+            if ui.button("+ Instance").clicked() {
+                let pat = match self.scope {
+                    Scope::Pattern(i) => i,
+                    Scope::Shape => 0,
+                };
+                if self.project.patterns.is_empty() {
+                    self.status = "Add a pattern first.".to_owned();
+                } else {
+                    let start = (self.playhead_t * self.project.bars as f32).round()
+                        .clamp(0.0, (self.project.bars as f32 - 1.0).max(0.0));
+                    let lane = self.project.lanes().first().cloned().unwrap_or_else(|| "piano".to_owned());
+                    self.project.instances.push(Instance {
+                        pattern: pat.min(self.project.patterns.len() - 1),
+                        lane,
+                        start_bar: start,
+                        overrides: Overrides::default(),
+                    });
+                    self.selected_instance = Some(self.project.instances.len() - 1);
+                    self.status = format!(
+                        "Placed instance #{} at bar {:.0}.",
+                        self.project.instances.len(),
+                        start + 1.0
+                    );
+                }
+            }
+            ui.small(format!(
+                "{} patterns, {} instances",
+                self.project.patterns.len(),
+                self.project.instances.len()
+            ));
+        });
+
+        if let Some(ii) = self.selected_instance {
+            if let Some(inst) = self.project.instances.get(ii).cloned() {
+                ui.separator();
+                ui.label(format!("Instance #{} on {} — overrides are non-destructive", ii + 1, inst.lane));
+                let mut edited = inst.clone();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("pattern");
+                    let selected_name = self
+                        .project
+                        .patterns
+                        .get(edited.pattern)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| "?".to_owned());
+                    egui::ComboBox::from_id_source("inst_pattern")
+                        .selected_text(selected_name)
+                        .show_ui(ui, |ui| {
+                            for (pi, pat) in self.project.patterns.iter().enumerate() {
+                                ui.selectable_value(&mut edited.pattern, pi, pat.name.as_str());
+                            }
+                        });
+                    ui.label("lane");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut edited.lane).desired_width(90.0),
+                    );
+                    if resp.has_focus() {
+                        self.text_focus = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("start");
+                    let max_start = (self.project.bars as f32 - 1.0).max(0.0);
+                    ui.add(
+                        egui::DragValue::new(&mut edited.start_bar)
+                            .clamp_range(0.0..=max_start)
+                            .speed(0.25)
+                            .suffix(" bar"),
+                    );
+                });
+                ui.label("Overrides");
+                ui.horizontal_wrapped(|ui| {
+                    override_string(ui, "inst", &mut edited.overrides.instrument, &mut self.text_focus);
+                    override_string(ui, "sample", &mut edited.overrides.sample, &mut self.text_focus);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    override_f32(ui, "transpose", &mut edited.overrides.transpose, -24.0..=24.0, 0.5);
+                    override_f32(ui, "volume", &mut edited.overrides.volume, -24.0..=12.0, 0.25);
+                    override_f32(ui, "pan", &mut edited.overrides.pan, -1.0..=1.0, 0.02);
+                    override_f32(ui, "cutoff", &mut edited.overrides.cutoff, -100.0..=100.0, 1.0);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("attachments");
+                    let mut att = edited.overrides.attachments.join(", ");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut att)
+                            .desired_width(170.0)
+                            .hint_text("chorus, delay"),
+                    );
+                    if resp.has_focus() {
+                        self.text_focus = true;
+                    }
+                    if resp.changed() {
+                        edited.overrides.attachments = att
+                            .split(',')
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                    }
+                });
+                if !edited.overrides.is_empty() {
+                    ui.small(format!(
+                        "base-vs-override diff: {}",
+                        edited.overrides.chips().join(", ")
+                    ));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Reset overrides").clicked() {
+                        edited.overrides.reset();
+                        self.status = "Overrides reset.".to_owned();
+                    }
+                    if ui.button("Make unique").clicked() {
+                        self.project.instances[ii] = edited.clone();
+                        self.make_unique(ii);
+                        edited = self.project.instances[ii].clone();
+                    }
+                    if ui.button("Push to pattern").clicked() {
+                        self.project.instances[ii] = edited.clone();
+                        self.push_overrides_to_pattern(ii);
+                        edited = self.project.instances[ii].clone();
+                    }
+                    if ui.button("Edit pattern").clicked() {
+                        self.scope = Scope::Pattern(edited.pattern);
+                        self.selected = None;
+                        self.status = format!(
+                            "Editing pattern {}.",
+                            self.project
+                                .patterns
+                                .get(edited.pattern)
+                                .map(|p| p.name.as_str())
+                                .unwrap_or("?")
+                        );
+                    }
+                    if ui.button("Delete instance").clicked() {
+                        self.project.instances.remove(ii);
+                        self.selected_instance = None;
+                        self.status = format!("Deleted instance #{}.", ii + 1);
+                    }
+                });
+                if self.project.instances.get(ii).is_some() {
+                    self.project.instances[ii] = edited;
+                }
+            } else {
+                self.selected_instance = None;
+            }
+        } else {
+            ui.small("Click an instance block on the timeline to edit its overrides.");
+        }
+
+        // Events (song-wide, measure-attached).
+        if matches!(self.scope, Scope::Shape) {
+            ui.separator();
+            ui.label("Events (tempo/markers)");
+            if ui.button("Add tempo marker").clicked() {
+                let bar = (self.playhead_t * self.project.bars as f32 * 4.0).round() / 4.0;
+                self.project.events.push(TempoEvent {
+                    bar,
+                    bpm: self.project.bpm,
+                    label: "tempo".to_owned(),
+                });
+            }
+            let mut remove: Option<usize> = None;
+            let mut event_focus = false;
+            let max_bar = self.project.bars as f32;
+            for (i, ev) in self.project.events.iter_mut().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("#{}", i + 1));
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut ev.label)
+                            .desired_width(64.0)
+                            .hint_text("label"),
+                    );
+                    if resp.has_focus() {
+                        event_focus = true;
+                    }
+                    ui.add(
+                        egui::DragValue::new(&mut ev.bar)
+                            .clamp_range(0.0..=max_bar)
+                            .speed(0.05)
+                            .prefix("bar "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut ev.bpm)
+                            .clamp_range(20.0..=400.0)
+                            .speed(0.1)
+                            .suffix(" bpm"),
+                    );
+                    if ui.small_button("x").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if event_focus {
+                self.text_focus = true;
+            }
+            if let Some(i) = remove {
+                self.project.events.remove(i);
+            }
+
+            ui.separator();
+            ui.label("Sections (named measure ranges on the ruler; loop blocks are marked)");
+            if ui.button("+ Section").clicked() {
+                let start = (self.playhead_t * self.project.bars as f32 * 4.0).floor() / 4.0;
+                let end = (start + 2.0).min(self.project.bars as f32).max(start + 0.25);
+                self.project.sections.push(Section {
+                    name: "section".to_owned(),
+                    start_bar: start,
+                    end_bar: end,
+                    loop_block: false,
+                });
+                self.selected_section = Some(self.project.sections.len() - 1);
+                self.status = "Added section at the playhead.".to_owned();
+            }
+            let mut remove_section: Option<usize> = None;
+            let mut section_focus = false;
+            for (i, sec) in self.project.sections.iter_mut().enumerate() {
+                let selected = self.selected_section == Some(i);
+                let mut select = false;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.selectable_label(selected, format!("#{}", i + 1)).clicked() {
+                        select = true;
+                    }
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut sec.name)
+                            .desired_width(80.0)
+                            .hint_text("name"),
+                    );
+                    if resp.has_focus() {
+                        section_focus = true;
+                    }
+                    ui.add(
+                        egui::DragValue::new(&mut sec.start_bar)
+                            .clamp_range(0.0..=max_bar)
+                            .speed(0.05)
+                            .prefix("from "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut sec.end_bar)
+                            .clamp_range(0.0..=max_bar)
+                            .speed(0.05)
+                            .prefix("to "),
+                    );
+                    ui.checkbox(&mut sec.loop_block, "loop");
+                    if ui.small_button("x").clicked() {
+                        remove_section = Some(i);
+                    }
+                });
+                if select {
+                    self.selected_section = Some(i);
+                }
+            }
+            if section_focus {
+                self.text_focus = true;
+            }
+            if let Some(i) = remove_section {
+                self.project.sections.remove(i);
+                self.selected_section = None;
+            }
+
+            ui.separator();
+            ui.label("Source regions (what realizes the shape; the shape keeps going)");
+            if ui.button("+ Region").clicked() {
+                let start = (self.playhead_t * self.project.bars as f32 * 4.0).floor() / 4.0;
+                let end = (start + 1.0).min(self.project.bars as f32).max(start + 0.25);
+                self.project.regions.push(Region {
+                    start_bar: start,
+                    end_bar: end,
+                    kind: RegionKind::Instrument,
+                    retrigger: true,
+                });
+                self.status = "Added region at the playhead.".to_owned();
+            }
+            let mut remove_region: Option<usize> = None;
+            for (i, r) in self.project.regions.iter_mut().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("#{}", i + 1));
+                    egui::ComboBox::from_id_source(("region_kind", i))
+                        .selected_text(r.kind.name())
+                        .show_ui(ui, |ui| {
+                            for k in RegionKind::ALL {
+                                ui.selectable_value(&mut r.kind, k, k.name());
+                            }
+                        });
+                    ui.add(
+                        egui::DragValue::new(&mut r.start_bar)
+                            .clamp_range(0.0..=max_bar)
+                            .speed(0.05)
+                            .prefix("from "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut r.end_bar)
+                            .clamp_range(0.0..=max_bar)
+                            .speed(0.05)
+                            .prefix("to "),
+                    );
+                    ui.checkbox(&mut r.retrigger, "retrigger");
+                    if ui.small_button("x").clicked() {
+                        remove_region = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove_region {
+                self.project.regions.remove(i);
+            }
+        }
+    }
+}
+
+fn override_string(
+    ui: &mut egui::Ui,
+    label: &str,
+    slot: &mut Option<String>,
+    text_focus: &mut bool,
+) {
+    let mut on = slot.is_some();
+    if ui.checkbox(&mut on, label).changed() {
+        *slot = if on { Some(String::new()) } else { None };
+    }
+    if let Some(v) = slot.as_mut() {
+        let resp = ui.add(egui::TextEdit::singleline(v).desired_width(80.0));
+        if resp.has_focus() {
+            *text_focus = true;
+        }
+    }
+}
+
+fn override_f32(
+    ui: &mut egui::Ui,
+    label: &str,
+    slot: &mut Option<f32>,
+    range: std::ops::RangeInclusive<f32>,
+    speed: f64,
+) {
+    let mut on = slot.is_some();
+    if ui.checkbox(&mut on, label).changed() {
+        *slot = if on { Some(0.0) } else { None };
+    }
+    if let Some(v) = slot.as_mut() {
+        ui.add(egui::DragValue::new(v).clamp_range(range).speed(speed));
+    }
+}
+
+fn region_color(kind: RegionKind) -> Color32 {
+    match kind {
+        RegionKind::Instrument => Color32::from_rgba_unmultiplied(127, 183, 216, 55),
+        RegionKind::Sample => Color32::from_rgba_unmultiplied(184, 242, 138, 50),
+        RegionKind::Silence => Color32::from_rgba_unmultiplied(138, 148, 158, 35),
+    }
+}
+
+fn region_stroke(kind: RegionKind) -> Color32 {
+    match kind {
+        RegionKind::Instrument => Color32::from_rgb(127, 183, 216),
+        RegionKind::Sample => Color32::from_rgb(184, 242, 138),
+        RegionKind::Silence => Color32::from_rgb(138, 148, 158),
+    }
+}
+
+fn lane_color(index: usize) -> [u8; 3] {
+    const COLORS: [[u8; 3]; 4] = [
+        [127, 183, 216],
+        [184, 242, 138],
+        [255, 191, 105],
+        [200, 160, 255],
+    ];
+    COLORS[index % COLORS.len()]
+}
+
+fn draw_resonance_glow(
+    painter: &egui::Painter,
+    cutoff: &[Pos2],
+    res_curve: &Curve,
+    alpha: f32,
+) {
+    if cutoff.len() < 2 {
+        return;
+    }
+    let [r, g, b] = Property::Resonance.rgb();
+    let n = (cutoff.len() - 1) as f32;
+    for (i, p) in cutoff.iter().enumerate() {
+        let x = i as f32 / n.max(1.0);
+        let res = (1.0 - eval_y(&res_curve.points, x)).clamp(0.0, 1.0);
+        let radius = 1.0 + res * 7.0;
+        let a = ((40.0 + 170.0 * res) * alpha).clamp(0.0, 255.0) as u8;
+        painter.circle_filled(*p, radius, Color32::from_rgba_unmultiplied(r, g, b, a));
+    }
+}
+
+fn fill_between(painter: &egui::Painter, samples: &[Pos2], baseline: impl Fn(f32) -> f32, fill: Color32) {
+    for w in samples.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if (b.x - a.x).abs() < 0.01 {
+            continue;
+        }
+        let quad = vec![
+            a,
+            b,
+            Pos2::new(b.x, baseline(b.x)),
+            Pos2::new(a.x, baseline(a.x)),
+        ];
+        painter.add(egui::Shape::convex_polygon(quad, fill, Stroke::NONE));
+    }
+}
+
+fn draw_property_shape(
+    painter: &egui::Painter,
+    plot: Rect,
+    prop: Property,
+    samples: &[Pos2],
+    alpha: f32,
+) {
+    if samples.len() < 2 {
+        return;
+    }
+    let [r, g, b] = prop.rgb();
+    let color = Color32::from_rgba_unmultiplied(r, g, b, (255.0 * alpha) as u8);
+    let fill = Color32::from_rgba_unmultiplied(r, g, b, (50.0 * alpha) as u8);
+    let stroke = Stroke::new(if alpha > 0.6 { 2.5_f32 } else { 1.2_f32 }, color);
+    match prop {
+        Property::Pitch => {
+            // Position/path: main Bezier line with soft fill under it.
+            fill_between(painter, samples, |_| plot.bottom(), fill);
+            painter.add(egui::Shape::line(samples.to_vec(), stroke));
+        }
+        Property::Volume => {
+            // Mass/weight: filled envelope/bar height.
+            fill_between(
+                painter,
+                samples,
+                |_| plot.bottom(),
+                Color32::from_rgba_unmultiplied(r, g, b, (75.0 * alpha) as u8),
+            );
+            painter.add(egui::Shape::line(samples.to_vec(), stroke));
+        }
+        Property::Pan => {
+            // Distance from center line.
+            let mid = plot.center().y;
+            painter.line_segment(
+                [Pos2::new(plot.left(), mid), Pos2::new(plot.right(), mid)],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(r, g, b, (70.0 * alpha) as u8)),
+            );
+            fill_between(painter, samples, |_| mid, fill);
+            painter.add(egui::Shape::line(samples.to_vec(), stroke));
+        }
+        Property::Cutoff => {
+            // Opening/closing boundary/ceiling: fill from the top down to the curve.
+            fill_between(painter, samples, |_| plot.top(), fill);
+            painter.add(egui::Shape::line(samples.to_vec(), stroke));
+        }
+        Property::Resonance => {
+            // Handled by draw_resonance_glow; drawn as a faint helper line here.
+            painter.add(egui::Shape::line(samples.to_vec(), stroke));
+        }
+    }
+}
+
+fn cubic(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
+    let it = 1.0 - t;
+    let a = it * it * it;
+    let b = 3.0 * it * it * t;
+    let c = 3.0 * it * t * t;
+    let d = t * t * t;
+    Pos2::new(
+        a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+        a * p0.y + b * p1.y + c * p2.y + d * p3.y,
+    )
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        let dt = (now - self.last_tick).as_secs_f32().min(0.05);
+        self.last_tick = now;
+        self.advance_playhead(dt);
+        if self.playing {
+            ctx.request_repaint();
+        }
+        let text_focus_prev = self.text_focus;
+        self.text_focus = false;
+
+        if !ctx.wants_keyboard_input() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.any()) {
+                self.toggle_play();
+            }
+            if ctx.input(|i| {
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)
+            }) && self.mode == Mode::Shape
+            {
+                self.delete_selected_point();
+            }
+        }
+        if !text_focus_prev {
+            let (undo, redo, frame, fit) = ctx.input(|i| {
+                let mod_key = i.modifiers.command || i.modifiers.ctrl;
+                let undo = mod_key && !i.modifiers.shift && i.key_pressed(egui::Key::Z);
+                let redo = mod_key
+                    && ((i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                        || i.key_pressed(egui::Key::Y));
+                let frame = i.key_pressed(egui::Key::F);
+                let fit = i.key_pressed(egui::Key::Home) || i.key_pressed(egui::Key::Num0);
+                (undo, redo, frame, fit)
+            });
+            if undo {
+                self.undo();
+            }
+            if redo {
+                self.redo();
+            }
+            if frame && self.mode == Mode::Shape {
+                self.frame_selection();
+            }
+            if fit {
+                self.fit_view();
+            }
+        }
+
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Circolate Shape Editor");
+                ui.separator();
+                if ui
+                    .selectable_label(self.mode == Mode::Listen, "Listen")
+                    .clicked()
+                {
+                    self.mode = Mode::Listen;
+                    if !matches!(self.scope, Scope::Shape) {
+                        self.scope = Scope::Shape;
+                        self.fit_view();
+                    }
+                    self.selected = None;
+                    self.selected_section = None;
+                }
+                if ui
+                    .selectable_label(self.mode == Mode::Shape, "Shape")
+                    .clicked()
+                {
+                    self.mode = Mode::Shape;
+                }
+                ui.separator();
+                ui.label(format!("scope: {}", self.scope_label()));
+                ui.separator();
+                ui.label(format!("property: {}", self.active_property.name()));
+                ui.separator();
+                if let Some(a) = &self.loaded {
+                    ui.label(format!(
+                        "audio: {}",
+                        a.path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("loaded")
+                    ));
+                } else {
+                    ui.label("no audio loaded");
+                }
+                ui.separator();
+                let focus = self.playhead_t;
+                if ui.button("-").on_hover_text("Zoom out").clicked() {
+                    self.zoom_at(focus, 1.25);
+                }
+                if ui.button("+").on_hover_text("Zoom in").clicked() {
+                    self.zoom_at(focus, 0.8);
+                }
+                if ui.button("Fit").on_hover_text("Show the whole scope (Home)").clicked() {
+                    self.fit_view();
+                }
+                if ui
+                    .button("Frame")
+                    .on_hover_text("Frame the selection (F)")
+                    .clicked()
+                {
+                    self.frame_selection();
+                }
+            });
+        });
+
+        egui::SidePanel::right("inspector")
+            .resizable(true)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.inspector(ui);
+                });
+            });
+
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&self.status);
+            });
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let avail = ui.available_rect_before_wrap();
+            let plot = self.timeline_rect(avail);
+            let bars = match self.scope {
+                Scope::Shape => self.project.bars.max(1),
+                Scope::Pattern(i) => self
+                    .project
+                    .patterns
+                    .get(i)
+                    .map(|p| p.length_bars.round().max(1.0) as usize)
+                    .unwrap_or(1),
+            };
+
+            ui.painter().rect_filled(avail, 0.0, Color32::from_rgb(17, 20, 23));
+            ui.painter().rect_filled(plot, 6.0, Color32::from_rgb(24, 29, 34));
+            ui.painter()
+                .rect_stroke(plot, 6.0, Stroke::new(1.0_f32, Color32::from_rgb(42, 51, 59)));
+
+            self.draw_grid(ui, plot, bars);
+            self.draw_waveform(ui, plot);
+            self.draw_sections(ui, plot);
+            self.handle_canvas_input(ui, plot);
+            self.draw_instances(ui, plot);
+            self.draw_event_strip(ui, plot);
+            self.draw_regions(ui, plot, avail);
+            self.draw_curves(ui, plot);
+            self.draw_playhead(ui, plot);
+        });
+        self.commit_undo(ctx);
+    }
+}

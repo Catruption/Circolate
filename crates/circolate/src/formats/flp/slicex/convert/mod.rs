@@ -46,14 +46,10 @@ pub(crate) struct HalotextOut {
     pub main_part:   String,
     pub wav_rel:     String,
     pub sidecar_rel: String,
-    pub base_key:    u32,
-    pub slices:      usize,
 }
 
 pub(crate) struct Sf2Out {
     pub instrument_rel: String,
-    pub base_key: u32,
-    pub slices: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -728,8 +724,6 @@ using {:.3} bpm ({}), project {:.3} bpm",
                 main_part: inst_name,
                 wav_rel,
                 sidecar_rel,
-                base_key: lo_key,
-                slices: n,
             }))
         }
         SlicexFormat::Sf2 => {
@@ -823,8 +817,6 @@ using {:.3} bpm ({}), project {:.3} bpm",
 
             Ok(SlicexOut::Sf2(Sf2Out {
                 instrument_rel: inst_rel,
-                base_key: lo_key,
-                slices: n,
             }))
         }
     }

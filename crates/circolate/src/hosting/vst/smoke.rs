@@ -11,7 +11,7 @@
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 
-use crate::hosting::vst::ffi::VstHost;
+use crate::hosting::plugin::PluginHost;
 
 const SR: u32 = 44100;
 const BLOCK: usize = 512;
@@ -30,9 +30,10 @@ pub fn render_stats(
     note: u8,
     velocity: u8,
 ) -> Result<RenderStats> {
-    let path_str = path.to_str()
-    .ok_or_else(|| anyhow::anyhow!("non-UTF8 plugin path"))?;
-    let mut host = VstHost::load(path_str, state, SR)?;
+    if path.to_str().is_none() {
+        return Err(anyhow::anyhow!("non-UTF8 plugin path"));
+    }
+    let mut host = PluginHost::load(path, None, state, SR)?;
 
     let total = (SR as f32 * duration_secs) as usize;
     let mut l = vec![0f32; total];
@@ -74,9 +75,10 @@ pub fn run(argv: &[String]) -> Result<()> {
     let path = PathBuf::from(path.as_str());
 
     if dump_params {
-        let path_str = path.to_str()
-        .ok_or_else(|| anyhow::anyhow!("non-UTF8 plugin path"))?;
-        let mut host = VstHost::load(path_str, &[], SR)?;
+        if path.to_str().is_none() {
+            return Err(anyhow::anyhow!("non-UTF8 plugin path"));
+        }
+        let mut host = PluginHost::load(&path, None, &[], SR)?;
         eprintln!("parameters of {} (slot N is used as `αN` / `βN` / … in the halotext shim):", path.display());
         let n = host.dump_params();
         if n < 0 {

@@ -10,7 +10,6 @@ use std::sync::Arc;
 use crate::asset::{AssetSource, DirSource, ENTRY_KEY};
 use crate::formats::common::audio::decode_audio;
 use crate::deps::plugins::PluginTable;
-use crate::formats::flp::fidelity::{Fidelity, FIDELITY_FILENAME};
 use crate::deps::requires::{self, Requires};
 use crate::formats::halotext::parse::parse_str;
 use crate::formats::chip::patch::Patch;
@@ -18,6 +17,7 @@ use crate::formats::chip::patch::parse as parse_patch;
 use crate::timing::TempoMap;
 use crate::formats::flp::slicex::Points;
 
+use crate::formats::flp::fidelity::{Fidelity, FIDELITY_FILENAME};
 use super::super::cache::{fingerprint, hash_part, Cache};
 use super::super::inserts;
 use super::super::lines::{resolve_line, tempo_shims_to_events, LineInfo};
@@ -32,7 +32,6 @@ const TAIL_SECONDS: f64 = 0.05;
 const VST_TRIM: f32 = 0.6;
 const FALLBACK_VST_TRIM: f32 = 0.7;
 
-const PATCH_IID_BASE: u16 = 20_000;
 
 /// Resolve a VST reference written in a sidecar.  Packaged bundles win
 /// so a shared archive can point at its own `plugins/` copy; otherwise
@@ -99,7 +98,6 @@ fn vgm_seconds(bytes: &[u8]) -> Option<f64> {
 
 #[derive(Deserialize)]
 struct SlicexSidecarJson {
-    #[allow(dead_code)] version: u32,
     wav: String,
     slices: Vec<SidecarSliceJson>,
     envelopes: SidecarEnvelopesJson,
@@ -117,7 +115,6 @@ struct SidecarEnvelopesJson {
     #[serde(default)] amp:   Option<EnvJson>,
     #[serde(default)] speed: Option<EnvJson>,
     #[serde(default)] cut:   Option<EnvJson>,
-    #[serde(default)] lfo:   Option<EnvJson>,
 }
 
 #[derive(Deserialize)]
@@ -153,7 +150,6 @@ fn parse_slicex_sidecar(
     let amp_env   = doc.envelopes.amp.as_ref().map(to_points);
     let speed_env = doc.envelopes.speed.as_ref().map(to_points);
     let cut_env   = doc.envelopes.cut.as_ref().map(to_points);
-    let lfo_env   = doc.envelopes.lfo.as_ref().map(to_points);
 
     Some(SlicexInstrument {
         sample,
@@ -167,7 +163,6 @@ fn parse_slicex_sidecar(
          amp_release_index: doc.envelopes.amp.as_ref().map_or(-1, |e| e.release),
          speed_env,
          cut_env,
-         lfo_env,
          amp_amt:   doc.envelopes.amp.as_ref().map_or(1.0, |e| e.amount),
          speed_amt: doc.envelopes.speed.as_ref().map_or(1.0, |e| e.amount),
          cut_amt:   doc.envelopes.cut.as_ref().map_or(1.0, |e| e.amount),
@@ -190,7 +185,6 @@ pub(crate) fn load_project_from_source(
     let parsed = parse_str(&ts_text)?;
     let cfg = &parsed.config;
 
-    let source_dir = PathBuf::new();
     let cover_path = super::assets::find_cover_path(source)
     .or_else(|| super::assets::fallback_cover_path(source));
 
@@ -337,7 +331,6 @@ pub(crate) fn load_project_from_source(
                 next_sf2_id, &mut samples,
                 if inst.slicex {
                     Some(Sf2InstrumentOverrides {
-                        pan: inst.slicex_pan as f64,
                         gain: inst.slicex_gain,
                         tune_cents: inst.slicex_tune_cents,
                         env: Sf2VoiceEnvelope {
@@ -442,15 +435,12 @@ pub(crate) fn load_project_from_source(
     let vgm_bytes_opt = source.read_bytes("audio.vgm").ok().flatten();
     let vgm_dac = vgm_bytes_opt.as_deref()
     .and_then(crate::hosting::chip::dac::extract_dac_track);
-    if let Some(vgm_bytes) = vgm_bytes_opt.as_ref() {
+    if vgm_bytes_opt.is_some() {
         for part in parsed.parts.values() {
             if part.sample_path.to_lowercase().contains("vgm") {
                 vgm_instruments.insert(
                     part.sample_path.clone(),
-                                       Arc::new(VgmInstrument {
-                                           iid: 9999,
-                                           file_bytes: vgm_bytes.clone(),
-                                       }),
+                                       Arc::new(VgmInstrument),
                 );
             }
         }
@@ -458,10 +448,7 @@ pub(crate) fn load_project_from_source(
             for part in parsed.parts.values() {
                 vgm_instruments.insert(
                     part.sample_path.clone(),
-                                       Arc::new(VgmInstrument {
-                                           iid: 9999,
-                                           file_bytes: vgm_bytes.clone(),
-                                       }),
+                                       Arc::new(VgmInstrument),
                 );
             }
         }
@@ -858,8 +845,8 @@ pub(crate) fn load_project_from_source(
         render_end_sec, total_samples, song_volume: cfg.song_volume / 100.0,
         linear_pan: cfg.panning_law == "linear", sample_rate, title,
         stereo_width: cfg.stereo_width,
-        initial_bpm: cfg.bpm, time_signature: cfg.time_signature,
-        voice_count: total_voices, resolution_report, source_dir, cover_path, fidelity, requires,
+        time_signature: cfg.time_signature,
+        voice_count: total_voices, resolution_report, cover_path, requires,
         shims, lyrics, chains, channel_to_insert,
         note_rows_cache: std::sync::OnceLock::new(),
     };

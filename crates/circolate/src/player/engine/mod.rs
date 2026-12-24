@@ -28,7 +28,7 @@ use crate::effects::EffectChain;
 use crate::hosting::chip::{ChipNote, ChipPlayer};
 use crate::mixer::state::{MixerState, ShimKey};
 use crate::hosting::sf2::engine::Sf2Engine;
-use crate::hosting::vst::ffi::VstHost;
+use crate::hosting::plugin::PluginHost;
 use crate::player::project::Project;
 use crate::player::inserts;
 
@@ -226,11 +226,7 @@ impl Engine {
         self.channel_to_insert.insert(iid, insert);
     }
 
-    pub(crate) fn install_host(&mut self, iid: u16, host: VstHost) {
-        self.install_host_with_gain(iid, host, 1.0);
-    }
-
-    pub(crate) fn install_host_with_gain(&mut self, iid: u16, host: VstHost, gain: f32) {
+    pub(crate) fn install_host_with_gain(&mut self, iid: u16, host: PluginHost, gain: f32) {
         let idx = self.hosts.len();
         self.hosts.push(HostSlot {
             iid,
@@ -262,19 +258,11 @@ impl Engine {
         self.chip_players.insert(iid, player);
     }
 
-    pub(crate) fn host_count(&self) -> usize { self.hosts.len() }
     pub(crate) fn sf2_engine_count(&self) -> usize { self.sf2_engines.len() }
-    pub(crate) fn chip_count(&self) -> usize { self.chip_players.len() }
 
     pub(crate) fn install_master_fx(&mut self, chain: EffectChain) {
         self.master_fx = Some(chain);
     }
-
-    pub(crate) fn master_fx_count(&self) -> usize {
-        self.master_fx.as_ref().map_or(0, |c| c.len())
-    }
-
-    pub(crate) fn sample_rate(&self) -> f64 { self.sr }
 
     // ─────────────── chip gain ───────────────
 

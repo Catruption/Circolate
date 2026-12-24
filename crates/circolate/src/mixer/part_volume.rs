@@ -6,9 +6,7 @@
 //! never see fader changes made here.
 //!
 //! Range is `0.0 ..= 4.0` (+12 dB); unity is stored as "absent from the
-//! map", so `snapshot()` only contains actual overrides.
-
-use std::collections::HashMap;
+//! map".
 
 /// Current volume multiplier for a part.  `1.0` when there is no override.
 pub fn get(part_path: &str) -> f64 {
@@ -29,10 +27,4 @@ pub fn reset(part_path: &str) {
 /// Clear every per-part override.
 pub fn clear_all() {
     super::state::global().clear_volumes();
-}
-
-/// Snapshot of non-unity parts.  Reserved for a future volume panel.
-#[allow(dead_code)]
-pub fn snapshot() -> HashMap<String, f64> {
-    super::state::global().volume_snapshot()
 }

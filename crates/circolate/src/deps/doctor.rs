@@ -94,10 +94,6 @@ impl Sections {
     fn all() -> Self {
         Self { dirs: true, plugins: true, soundfonts: true, fallbacks: true, config: true, ..Default::default() }
     }
-
-    fn any_specific(&self) -> bool {
-        self.dirs || self.plugins || self.soundfonts || self.fallbacks || self.config
-    }
 }
 
 pub fn run(argv: &[String]) -> Result<()> {

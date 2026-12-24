@@ -28,7 +28,7 @@ use crate::tui::shared::waveform::rasterize_time_y_into;
 use crate::tui::state::{RenderState, TrackerColumnHit, TrackerHit};
 use crate::tui::theme::{Theme, Token};
 
-pub fn draw(
+pub(crate) fn draw(
     f: &mut Frame<'_>,
     area: Rect,
     tp: &Transport,

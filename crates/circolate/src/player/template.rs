@@ -34,7 +34,6 @@ pub(crate) struct VstNoteProto {
     pub(crate) pitch_midi: u8,
     pub(crate) velocity: u8,
     pub(crate) iid: u16,
-    pub(crate) fine_pitch_cents: f64,
 }
 
 pub(crate) struct PartTemplate {
@@ -158,7 +157,6 @@ pub(crate) fn build_template(
                     pitch_midi: pitch,
                     velocity: vel,
                     iid: inst.iid,
-                    fine_pitch_cents: fp_cents,
                 });
                 continue;
             }
@@ -174,7 +172,6 @@ pub(crate) fn build_template(
                     pitch_midi: pitch,
                     velocity: vel,
                     iid: spec.iid,
-                    fine_pitch_cents: fp_cents,
                 });
                 continue;
             }

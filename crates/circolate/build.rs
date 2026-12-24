@@ -6,7 +6,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=VST3_SDK");
 
     let sdk = find_sdk();
-    println!("cargo:warning=Using VST3 SDK from {}", sdk.display());
 
     let mut build = cc::Build::new();
     build
@@ -36,7 +35,6 @@ fn main() {
         // public.sdk/source/common
         "public.sdk/source/common/memorystream.cpp",
         "public.sdk/source/common/commoniids.cpp",
-        "public.sdk/source/common/commonstringconvert.cpp",   // ← StringConvert (base)
         "public.sdk/source/common/threadchecker_linux.cpp",   // ← ThreadChecker (Linux)
 
         // public.sdk/source/vst/hosting

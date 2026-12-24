@@ -31,9 +31,7 @@ pub struct CoreState {
     lfsr_clocks: BTreeMap<String, Option<bool>>,
     mix_expr: Expr,
     step_rate: f64,
-    phase: f64,
     cur_t: f64,
-    prev_sample: f32,
     pending: Vec<ScheduledWrite>,
     rises: BTreeMap<String, bool>,
     voice_samples: Vec<(String, f32)>,
@@ -121,7 +119,7 @@ impl CoreState {
             dividers, lfsrs, tables,
             n_exprs, n_values, lfsr_mode_exprs, lfsr_modes,
             lfsr_clock_exprs, lfsr_clocks, mix_expr,
-            step_rate, phase: 0.0, cur_t: 0.0, prev_sample: 0.0,
+            step_rate, cur_t: 0.0,
             pending: Vec::new(), rises,
             voice_samples,
         })

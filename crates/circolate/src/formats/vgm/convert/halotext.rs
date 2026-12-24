@@ -11,9 +11,9 @@ use super::regs::TimbreSnapshot;
 use super::tracker::{PitchPoint, VolumePoint};
 use super::timing::Timing;
 
-fn new_song(title: &str, source_name: &str, subs: u32, bpm: f64, beats: usize) -> Song {
+fn new_song(subs: u32, bpm: f64, beats: usize) -> Song {
     let sig = if beats == 3 { (3, 4) } else { (4, 4) };
-    Song::new(title, source_name, "vgm2halotext", bpm, subs, sig, 100.0, "equal_power", "names")
+    Song::new(bpm, subs, sig, 100.0, "equal_power", "names")
 }
 
 fn pitch_text(pitch: f64) -> String {
@@ -80,7 +80,7 @@ fn note_piece(
 pub(crate) fn build_halotext(a: &Analysis, title: &str, source_name: &str, subs: u32, tm: &Timing) -> String {
     let bpmeas = tm.beats as f64;
     let measures = ((tm.beats_at(a.total) / bpmeas).ceil() as usize).max(1);
-    let mut song = new_song(title, source_name, subs, tm.bpm, tm.beats);
+    let mut song = new_song(subs, tm.bpm, tm.beats);
 
     use std::collections::HashMap;
     let mut timbres: HashMap<(usize, u64), TimbreSnapshot> = HashMap::new();
@@ -163,7 +163,7 @@ pub(crate) fn build_halotext(a: &Analysis, title: &str, source_name: &str, subs:
 pub(crate) fn shadow_halotext(total_seconds: f64, title: &str, source_name: &str, subs: u32) -> String {
     let beats = (total_seconds * BPM / 60.0).ceil().max(1.0);
     let measures = ((beats / BEATS_PER_MEASURE).ceil() as usize).max(1);
-    let mut song = new_song(title, source_name, subs, BPM, BEATS_PER_MEASURE as usize);
+    let mut song = new_song(subs, BPM, BEATS_PER_MEASURE as usize);
 
     let part_idx = song.get_or_create_part("VGMChip", spec::source_arg(SOURCE, None));
     let body = spec::note(&pos_str(0.0, subs), "C5", "4", "100", "").to_string();

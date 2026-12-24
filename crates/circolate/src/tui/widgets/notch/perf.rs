@@ -13,7 +13,7 @@ use ratatui::{
 use crate::player::perf::PerfSnapshot;
 use crate::tui::theme::{Theme, Token};
 
-pub fn draw(
+pub(crate) fn draw(
     f: &mut Frame<'_>,
     area: Rect,
     theme: &Theme,

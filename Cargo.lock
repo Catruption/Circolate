@@ -883,6 +883,8 @@ dependencies = [
  "circolate",
  "cpal",
  "eframe",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

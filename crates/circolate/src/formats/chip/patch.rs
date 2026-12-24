@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use super::expr::Expr;
 
 // ───────────────────────── Model ─────────────────────────
 
@@ -304,11 +303,6 @@ fn parse_amp(form: &str, inner: &[(usize, String)]) -> Result<Envelope, String> 
         other => Err(format!("unknown amp form `{}`", other)),
     }
 }
-
-// Expr is used to pre-evaluate the `.chip` file; patches don't currently use
-// it, but the type is re-exported for future `native` expression fields.
-#[allow(dead_code)]
-fn _unused(_: &Expr) {}
 
 // ───────────────────────── Tests ─────────────────────────
 

@@ -158,12 +158,64 @@ an interaction sketch; the real editor should be native.
 `crates/circolate-gui` is a native `eframe`/`egui` prototype of the direction
 above. It currently has:
 
-- one measure-first timeline with a draggable playhead and BPM/bar readout
-- a Bezier gesture curve with draggable points and handles
-- source regions under the shape (instrument / sample / silence)
-- a Song/Event strip with editable tempo/marker chips
+- one measure-first timeline with a draggable playhead and BPM/bar/seconds
+  readout
+- **Listen** and **Shape** modes that share transport, ruler, playhead, zoom and
+  audio; Listen shows changed curves read-only
+- timeline **zoom and pan**: wheel zooms around the pointer, Shift+wheel or
+  horizontal wheel pans, toolbar buttons for zoom in/out, Fit whole scope, and
+  Frame selection (auto-frame the selected point, curve or instance; key `F`,
+  `Home` fits). Bar and beat grid stays visible and thins out when zoomed far
+  out
+- **undo/redo** (toolbar buttons, `Ctrl+Z`, `Ctrl+Shift+Z` / `Ctrl+Y`): every
+  edit is one step, including point drags, handle drags, instance moves,
+  inspector fields and text edits; a drag or typing session counts as one step
+- per-property Bezier curves (**pitch**, **volume**, **pan**, **cutoff**,
+  **resonance**) with one active property at a time and faint ghosts for the
+  other changed properties
+- distinct visual languages: pitch line/path, volume filled mass, pan offset
+  from the center line, cutoff ceiling boundary, resonance glow on the cutoff
+  edge; defaults stay hidden until they deviate
+- procedural **cycles** per property (bounce/reflect, wrap/loop, one-shot;
+  rate in beats per cycle or in Hz — the unit switch keeps the speed and Hz
+  follows the tempo; depth, phase, end bar, fade-out, asymmetry) with an
+  explicit non-destructive **Bake to points** / **Unbake** (bake samples denser
+  for fast cycles)
+- macro edits: transpose (pitch), mirror contour, scale energy, fit to N bars,
+  duplicate every N bars
+- source regions under the shape (instrument / sample / silence) with a
+  retrigger / continue setting per boundary: click a region to cycle its
+  source, right-click to toggle retrigger, or add/edit/remove regions
+  (kind, start, end, retrigger) in the inspector
+- a Song/Event strip with editable tempo/marker chips (drag to move; label,
+  bar and BPM editable in the inspector)
+- named **sections** on the ruler above the plot (`intro`, `loop A`, `reset`,
+  `loop B` by default); loop blocks are tinted and marked `[loop]`; click to
+  select, add/edit/remove in the inspector
+- **patterns** (named, length in bars, own curves/cycles) and placed
+  **instances** on instrument lanes, with non-destructive **overrides**
+  (instrument, sample, transpose, volume, pan, cutoff, attachments), chips on
+  overridden blocks, base-vs-override diff, reset, **Make unique**, **Push to
+  pattern** (transpose/volume/pan/cutoff become pattern curve edits; source and
+  attachment overrides cannot live on a pattern, so a push clears them and the
+  status line says so). Right-click an instance for quick actions: reset,
+  make unique, push to pattern, edit pattern, transpose ±1, delete. Patterns
+  can be added (switches to the new pattern) and deleted (with their instances)
+- editor-native **project save/load** as JSON (`Project::to_json` /
+  `Project::from_json`, with version check and normalization)
 - audio loading through the Circolate core, including real waveform display,
   BPM/split analysis, and simple mono preview playback via `cpal`
 
-Project save/load, richer property languages, pattern instances/overrides,
-modulators/baking, and Halotext import/export are still next steps.
+The GUI source is split into `main.rs` (entry), `model.rs` (project model,
+curves, cycles, patterns, JSON), `audio.rs` (preview playback/waveform), and
+`app.rs` (canvas drawing, interactions, inspector).
+
+Halotext import/export, multi-lane patterns in one view (pattern editing is a
+scope switch on the same timeline), and shape-driven audio rendering/playback
+(the transport plays a loaded audio file; shapes do not make sound yet) are
+still next steps.
+
+Canvas bands from top to bottom: top toolbar (mode, scope, property, audio,
+zoom), Song/Event strip caption and tempo chips, sections strip, plot (grid,
+waveform, instance lanes, curves, playhead), bar numbers, region strip, status
+bar.

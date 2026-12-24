@@ -11,7 +11,6 @@
 // Regenerate the docs with:  UPDATE_DOCS=1 cargo test language_md
 
 
-#![allow(dead_code)]
 
 
 use std::fmt::Write as _;
@@ -564,7 +563,7 @@ pub struct ConfigKey {
 
 pub const CONFIG_KEYS: &[ConfigKey] = &[
     ConfigKey { key: "PanningLaw", ty: "linear | equal_power", default: "equal_power", doc: "How pan maps to left/right gain.", parsed: true },
-ConfigKey { key: "StereoWidth", ty: "number", default: "1.0", doc: "Mid/Side stereo widening. 1.0 is normal, 1.5 is wide, 2.0 is very wide.", parsed: true }, // <--- NEW
+ConfigKey { key: "StereoWidth", ty: "number", default: "1.0", doc: "Mid/Side stereo widening. 1.0 is normal, 1.5 is wide, 2.0 is very wide.", parsed: true },
     ConfigKey { key: "HalotextVersion", ty: "number", default: "-", doc: "Format version the file was written for.", parsed: false },
 ConfigKey { key: "BeatsPerMinute", ty: "number", default: "120", doc: "Starting tempo. Time-varying tempo is the `ƒTempo` shim.", parsed: true },
 ConfigKey { key: "TimeSignature", ty: "a/b", default: "4/4", doc: "Time signature.", parsed: true },

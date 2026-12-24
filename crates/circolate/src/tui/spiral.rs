@@ -243,7 +243,7 @@ pub fn build_coil(total_measures: usize, coil_cells: usize, aspect_x: usize) -> 
 /// Pure version of the choice `views/mod.rs` makes: the smallest coil (within
 /// the `max_w` x `max_h` budget) whose tape fits in `tape_cols` columns, or
 /// the biggest coil that fits the budget if none does.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn build_tape_measure(
     total_measures: usize,
     max_w: usize,

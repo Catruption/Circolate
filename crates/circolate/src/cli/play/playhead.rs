@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::player::{Project, Transport};
 
-pub fn spawn_ipc_server(
+pub(crate) fn spawn_ipc_server(
     path: String,
     source_file: String,
     tp: Arc<Transport>,

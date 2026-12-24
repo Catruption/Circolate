@@ -15,7 +15,6 @@ static CAPTURE: OnceLock<Mutex<Option<StderrCapture>>> = OnceLock::new();
 
 pub struct StderrCapture {
     saved_fd:   RawFd,
-    pipe_read:  RawFd,
     pipe_write: RawFd,
     reader:     Option<std::thread::JoinHandle<()>>,
 }
@@ -106,7 +105,6 @@ impl StderrCapture {
 
         Some(StderrCapture {
             saved_fd,
-            pipe_read,
             pipe_write,
             reader: Some(reader),
         })

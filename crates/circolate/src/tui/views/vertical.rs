@@ -58,7 +58,6 @@ struct PartBlock {
     event_lines: Vec<EventLine>,
     col_off: bool,
     playhead_col: Option<usize>,
-    has_chain: bool,
     marker_x: Option<(u16, u16)>,
     shim_keys: Vec<ShimKey>,
     shim_spans: Vec<(u16, u16, ShimKey)>,
@@ -71,7 +70,7 @@ struct EventLine {
     first_note: Option<(usize, i64)>,
 }
 
-pub fn draw(
+pub(crate) fn draw(
     f: &mut Frame<'_>,
     area: Rect,
     tp: &Transport,
@@ -577,7 +576,6 @@ pub fn draw(
                     event_lines,
                     col_off,
                     playhead_col,
-                    has_chain,
                     marker_x,
                     shim_keys,
                     shim_spans: label_shim_spans,

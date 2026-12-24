@@ -7,26 +7,13 @@ use super::FxOutput;
 pub enum ChorusMode {
 	#[default]
 	Disabled = 0,
-	Dry = 1,
 	Enabled = 2,
-}
-
-impl ChorusMode {
-	pub fn from_raw(val: i32) -> Option<ChorusMode> {
-		match val {
-			0 => Some(Self::Disabled),
-			1 => Some(Self::Dry),
-			2 => Some(Self::Enabled),
-			_ => None,
-		}
-	}
 }
 
 impl Display for ChorusMode {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
 			ChorusMode::Disabled => write!(f, "disabled"),
-			ChorusMode::Dry => write!(f, "dry"),
 			ChorusMode::Enabled => write!(f, "enabled"),
 		}
 	}
@@ -146,16 +133,6 @@ impl ChorusUnit {
 		self.mode = mode;
 	}
 
-	/// Apply FluidSynth-style chorus parameters (resets the delay line).
-	pub fn set_params(&mut self, p: ChorusParams) {
-		self.params = ChorusParams {
-			voices: p.voices.clamp(1, 99),
-			level: p.level.clamp(0.0, 10.0),
-			speed_hz: p.speed_hz.clamp(0.1, 5.0),
-			depth_ms: p.depth_ms.clamp(0.0, 21.0),
-		};
-		self.rebuild();
-	}
 
 	fn rebuild(&mut self) {
 		let sr = self.sample_rate as f64;
@@ -186,10 +163,6 @@ impl ChorusUnit {
 
 		match self.mode {
 			ChorusMode::Disabled => {}
-			ChorusMode::Dry => {
-				let [bufl, bufr] = &mut self.input;
-				output.write(&[bufl, bufr], gain);
-			}
 			ChorusMode::Enabled => {
 				let mut out_l = vec![0.0f32; n];
 				let mut out_r = vec![0.0f32; n];

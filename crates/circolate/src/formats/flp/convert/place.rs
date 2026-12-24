@@ -344,15 +344,6 @@ pub(super) fn notes_in_measure<'a>(
     .unwrap_or_default()
 }
 
-pub(super) fn end_tick_of(placed: &HashMap<u16, Vec<Placed>>, iid: u16) -> u32 {
-    placed.get(&iid).map_or(0, |v| {
-        v.iter()
-        .map(|p| p.abs.saturating_add(p.note.length))
-        .max()
-        .unwrap_or(0)
-    })
-}
-
 // ── shim emission ──────────────────────────────────────────────────────
 //
 // Shim helpers for the FLP → halotext conversion.  The top-level
@@ -403,22 +394,3 @@ pub(super) fn channel_shims(
     out
 }
 
-/// Format one shim as `@<ƒSlug()>` or `@<ƒSlug(α25, β5)>`.  Emitted
-/// immediately after the call, so a call becomes
-/// `ƒPart()@<ƒReverb()>;` or `ƒPart()@<ƒReverb()>@<ƒDelay()>;`.
-pub(super) fn shim_string(slug: &str, params: &[(u32, f64)]) -> String {
-    if params.is_empty() {
-        return format!("@<ƒ{}()>", slug);
-    }
-    let parts: Vec<String> = params
-    .iter()
-    .map(|(slot, val)| format!("{}{}", crate::formats::halotext::spec::slot_to_greek(*slot), val))
-    .collect();
-    format!("@<ƒ{}({})>", slug, parts.join(", "))
-}
-
-/// Concatenate shims for one channel into a suffix the caller appends
-/// to a call: `""` for no effects, `"@<ƒReverb()>"`, or a chain.
-pub(super) fn shim_suffix(slugs: &[String]) -> String {
-    slugs.iter().map(|s| shim_string(s, &[])).collect()
-}

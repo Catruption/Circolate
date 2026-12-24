@@ -161,11 +161,6 @@ fn parse_block_line(text: &str, line_idx: usize, subs: u32) -> (Vec<BlockCall>, 
     (calls, shims)
 }
 
-#[allow(dead_code)]
-fn parse_block_calls(text: &str) -> Vec<BlockCall> {
-    parse_block_line(text, 0, 4).0
-}
-
 fn parse_call_selections(args: &str) -> Vec<MeasureSelection> {
     let trimmed = args.trim();
     if trimmed.is_empty() {

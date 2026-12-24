@@ -158,7 +158,7 @@ pub fn show_loading(
     Ok(())
 }
 
-pub fn run_against(
+pub(crate) fn run_against(
     term: &mut Terminal<TuiBackend>,
     transport: Arc<Transport>,
     project: Arc<Project>,

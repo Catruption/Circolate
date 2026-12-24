@@ -31,7 +31,6 @@ pub struct YmfmBackend {
     voice_samples: Vec<(String, f32)>,
     channels: usize,
     native_rate: f64,
-    host_rate: f64,
     buf: Vec<i32>,
     voice_buf: Vec<i32>,
     shadow: [[u8; 0x100]; 2],
@@ -48,7 +47,7 @@ struct RegisterWrite { t: f64, port: u8, reg: u8, value: u8 }
 unsafe impl Send for YmfmBackend {}
 
 impl YmfmBackend {
-    pub fn new(clock: u32, host_rate: u32) -> Result<Self, String> {
+    pub fn new(clock: u32) -> Result<Self, String> {
         let chip = ffi::create_chip(ChipType::Ym2612, clock);
         if chip.is_null() {
             return Err("ymfm-sys returned null chip".into());
@@ -58,7 +57,7 @@ impl YmfmBackend {
         Ok(Self {
             chip,
             voice_samples: (1..=6).map(|n| (format!("ch{}", n), 0.0)).collect(),
-            channels, native_rate, host_rate: host_rate as f64,
+            channels, native_rate,
             buf: vec![0; channels],
             voice_buf: vec![0; 12],
             shadow: [[0u8; 0x100]; 2],

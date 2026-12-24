@@ -68,7 +68,7 @@ fn slice_minmax(
     }
 }
 
-pub fn whole_sample_envelope(sample: &Sample, pixel_rows: usize) -> Vec<(f32, f32)> {
+pub(crate) fn whole_sample_envelope(sample: &Sample, pixel_rows: usize) -> Vec<(f32, f32)> {
     let n = sample.left.len();
     if n == 0 || pixel_rows == 0 {
         return vec![(0.0, 0.0); pixel_rows];
@@ -144,7 +144,7 @@ pub fn synth_envelope_live(snapshot: &[f32], bins: usize) -> Vec<(f32, f32)> {
     out
 }
 
-pub fn synth_envelope_static(
+pub(crate) fn synth_envelope_static(
     p: &Project,
     part_name: &str,
     pixel_rows: usize,

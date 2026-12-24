@@ -20,7 +20,6 @@ pub(crate) struct Loader {
 }
 
 impl Loader {
-    #[allow(dead_code)]
     pub(crate) fn new(project: Arc<Project>, cache: Cache) -> Self {
         Loader {
             project,
@@ -58,43 +57,6 @@ impl Loader {
         vsts.sort_unstable_by_key(VstNote::key);
         chips.sort_unstable_by_key(|c| (c.start, c.line, c.seq));
         Loaded { samples, vsts, chips }
-    }
-
-    pub(crate) fn warm(&mut self) {
-        let project = Arc::clone(&self.project);
-        let mut cache = self.cache.lock().unwrap();
-        for li in 0..project.lines.len() {
-            let line_base_row = project.line_start_row(li);
-            for call in project.line_calls(li) {
-                let Some(part) = project.parts.get(&call.name) else { continue };
-                let tpl = cache.template(
-                    project.part_hash_map()[&call.name],
-                                         part,
-                                         &project.path_to_id,
-                                         &project.samples,
-                                         &project.sf2_instruments,
-                                         &project.sf2_engine_specs,
-                                         &project.vst_instruments,
-                                         &project.multi_sample_instruments,
-                );
-                let ms = call.pattern_measure_start;
-                let me = ms + call.pattern_measure_len;
-                let call_base_row = line_base_row + call.line_offset;
-                for tv in &tpl.voices {
-                    let Some(src_bpm) = tv.src_bpm else { continue };
-                    if tv.rel_row < ms || tv.rel_row >= me { continue; }
-                    let start_row = call_base_row + (tv.rel_row - ms);
-                    let Some(f) =
-                    stretch_factor(&project.tempo, part.subs_per_beat, start_row, src_bpm)
-                    else { continue; };
-                    if let Some(s) = project.samples.get(&tv.sample_id) {
-                        if s.len() > 0 {
-                            cache.stretched(tv.sample_id, s, f);
-                        }
-                    }
-                }
-            }
-        }
     }
 
     pub(crate) fn seek(&mut self, to: i64, horizon: i64) -> Loaded {

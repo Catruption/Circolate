@@ -29,7 +29,7 @@ use serde::Deserialize;
 
 use crate::asset::AssetSource;
 use crate::deps::plugins::PluginTable;
-use crate::hosting::vst::ffi::VstHost;
+use crate::hosting::plugin::PluginHost;
 
 use super::engine::{Engine, VST_BLOCK};
 use super::Project;
@@ -197,7 +197,7 @@ const IDLE_HOLD_SECS: f64 = 8.0;
 pub struct InsertSlot {
     pub name: String,
     pub gain: f32,
-    pub host: VstHost,
+    pub host: PluginHost,
 }
 
 pub struct InsertChain {
@@ -312,7 +312,7 @@ impl InsertChain {
 /// Walk `project.chains`, load each slot's plugin, and register the
 /// resulting `InsertChain` on the engine.  Also installs channel→insert
 /// routing from `project.channel_to_insert`.
-pub fn install_chains(engine: &mut Engine, project: &Project, sample_rate: u32) {
+pub(crate) fn install_chains(engine: &mut Engine, project: &Project, sample_rate: u32) {
     if project.chains.is_empty() {
         return;
     }
@@ -322,7 +322,10 @@ pub fn install_chains(engine: &mut Engine, project: &Project, sample_rate: u32) 
         let mut slots: Vec<InsertSlot> = Vec::new();
 
         for slot in &chain.slots {
-            let Some(plugin_path) = index.find_vst3(&slot.name).cloned() else {
+            let Some(plugin_path) = index
+                .resolve_reference(&slot.name)
+                .or_else(|| index.find_any(&slot.name).cloned())
+            else {
                 eprintln!(
                     "  insert {:02}: plugin '{}' not installed, skipping",
                     insert_idx, slot.name
@@ -334,7 +337,7 @@ pub fn install_chains(engine: &mut Engine, project: &Project, sample_rate: u32) 
             } else {
                 &slot.state_bytes[..]
             };
-            match VstHost::load(plugin_path.to_str().unwrap_or(""), state, sample_rate) {
+            match PluginHost::load(&plugin_path, Some(&slot.name), state, sample_rate) {
                 Ok(host) => slots.push(InsertSlot {
                     name: slot.name.clone(),
                                        gain: slot.gain,

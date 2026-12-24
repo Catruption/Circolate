@@ -117,10 +117,6 @@ impl MixerState {
         self.volumes.store(Default::default());
     }
 
-    pub fn volume_snapshot(&self) -> HashMap<String, f64> {
-        HashMap::clone(&self.volumes.load().parts)
-    }
-
     // ── mute / solo ────────────────────────────────────────────────────
 
     /// Monotonic version for caches that depend on mute/solo state.

@@ -50,7 +50,7 @@ pub struct PreparedMeasure {
     pub rpmeasure: f64,
 }
 
-pub fn prepare_measure(
+pub(crate) fn prepare_measure(
     p: &Project,
     tp: &Transport,
     state: &mut RenderState,

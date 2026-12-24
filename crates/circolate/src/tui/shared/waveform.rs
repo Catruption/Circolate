@@ -20,8 +20,7 @@
 use ratatui::style::Style;
 use ratatui::text::Span;
 
-use crate::player::envelope::{synth_envelope_live, whole_sample_envelope};
-use crate::player::Sample;
+use crate::player::envelope::synth_envelope_live;
 
 use super::braille::{braille_str, dot_bit};
 
@@ -210,18 +209,6 @@ pub fn render_envelope(
         out.push(row);
     }
     out
-}
-
-pub fn render_waveform(
-    sample: &Sample,
-    w: usize,
-    h: usize,
-    base_style: Style,
-    playhead_col: Option<usize>,
-    playhead_style: Style,
-) -> Vec<Vec<Span<'static>>> {
-    let env = whole_sample_envelope(sample, w * 2);
-    render_envelope(&env, w, h, base_style, playhead_col, playhead_style)
 }
 
 pub fn synth_waveform(

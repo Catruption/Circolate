@@ -11,8 +11,6 @@ use super::{MAX_FULL_BEATS, PLAY_FULL_SAMPLE};
 pub(super) struct EmbeddedSample {
     pub(super) wav: Vec<u8>,
     pub(super) root_key: Option<u8>,
-    pub(super) files_found: usize,
-    pub(super) raw_len: usize,
     pub(super) all_zones: Vec<(Vec<u8>, Option<u8>)>,
 }
 

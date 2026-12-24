@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use crate::deps::plugins::PluginTable;
 use crate::effects::EffectChain;
 use crate::mixer::state::ShimKey;
-use crate::hosting::vst::ffi::VstHost;
+use crate::hosting::plugin::PluginHost;
 use crate::paths;
 use crate::player::{self, Engine};
 
@@ -62,7 +62,7 @@ pub struct InstallReport {
 }
 
 /// The single engine setup entry point.
-pub fn install_all(
+pub(crate) fn install_all(
     engine: &mut Engine,
     project: &player::Project,
     opts: &InstallOptions<'_>,
@@ -132,7 +132,7 @@ fn vst_mixer_paths(project: &player::Project) -> HashMap<u16, String> {
     out
 }
 
-pub fn install_vst_hosts(
+pub(crate) fn install_vst_hosts(
     engine: &mut Engine,
     project: &player::Project,
     fallback_gain: f32,
@@ -176,7 +176,7 @@ pub fn install_vst_hosts(
             vinst.gain
         };
 
-        match VstHost::load(path.to_str().unwrap_or(""), &vinst.state_bytes, project.sample_rate) {
+        match PluginHost::load(&path, Some(&vinst.name), &vinst.state_bytes, project.sample_rate) {
             Ok(host) => {
                 let mixer_path = mixer_paths
                 .get(&vinst.iid)
@@ -239,7 +239,7 @@ fn sf2_mixer_paths(project: &player::Project) -> HashMap<u16, String> {
     out
 }
 
-pub fn install_sf2_engines(
+pub(crate) fn install_sf2_engines(
     engine: &mut Engine,
     project: &player::Project,
     sf2_override: Option<&Path>,
@@ -302,7 +302,7 @@ pub fn install_sf2_engines(
 
 // ── master FX ─────────────────────────────────────────────────────────
 
-pub fn install_master_fx(engine: &mut Engine, project: &player::Project, disabled: bool) -> usize {
+pub(crate) fn install_master_fx(engine: &mut Engine, project: &player::Project, disabled: bool) -> usize {
     if disabled {
         return 0;
     }
@@ -390,7 +390,7 @@ fn resolve_effect_path(target: &str, share_dir: &Path) -> Option<PathBuf> {
     resolved
 }
 
-pub fn install_shims(
+pub(crate) fn install_shims(
     engine: &mut Engine,
     project: &player::Project,
     share_dir: Option<&Path>,
@@ -465,7 +465,7 @@ pub fn install_shims(
             continue;
         };
 
-        let mut host = match VstHost::load(path.to_str().unwrap_or(""), &[], project.sample_rate) {
+        let mut host = match PluginHost::load(path, Some(&shim.target), &[], project.sample_rate) {
             Ok(h) => h,
             Err(e) => {
                 counts.fail(format!("{}: {:#}", shim.target, e));

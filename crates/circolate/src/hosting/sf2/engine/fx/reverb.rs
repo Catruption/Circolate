@@ -7,19 +7,7 @@ use super::FxOutput;
 pub enum ReverbMode {
     #[default]
     Disabled = 0,
-    Dry = 1,
     Enabled = 2,
-}
-
-impl ReverbMode {
-    pub fn from_raw(val: i32) -> Option<ReverbMode> {
-        match val {
-            0 => Some(Self::Disabled),
-            1 => Some(Self::Dry),
-            2 => Some(Self::Enabled),
-            _ => None,
-        }
-    }
 }
 
 /// FluidSynth's reverb parameters (`synth.reverb.*`), same names/ranges.
@@ -45,7 +33,6 @@ impl Display for ReverbMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ReverbMode::Disabled => write!(f, "disabled"),
-            ReverbMode::Dry => write!(f, "dry"),
             ReverbMode::Enabled => write!(f, "enabled"),
         }
     }
@@ -111,8 +98,6 @@ impl DelayLine {
         self.buf.resize(len, 0.0);
         self.write = 0;
     }
-
-    fn len(&self) -> usize { self.buf.len() }
 
     fn clear(&mut self) {
         for x in self.buf.iter_mut() { *x = 0.0; }
@@ -346,10 +331,6 @@ impl ReverbUnit {
 
         match self.mode {
             ReverbMode::Disabled => {}
-            ReverbMode::Dry => {
-                let [bufl, bufr] = &mut self.input;
-                output.write(&[bufl, bufr], gain);
-            }
             ReverbMode::Enabled => {
                 let mut out_l = vec![0.0f32; n];
                 let mut out_r = vec![0.0f32; n];

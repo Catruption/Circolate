@@ -4,14 +4,14 @@ use super::*;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
-use crate::hosting::vst::ffi::VstHost;
+use crate::hosting::plugin::PluginHost;
 
 /// Output below this peak (about -80 dBFS) counts as silent for tail purposes.
 const TAIL_SILENCE: f32 = 1.0e-4;
 
 pub(crate) struct HostSlot {
     pub(crate) iid: u16,
-    pub(crate) host: VstHost,
+    pub(crate) host: PluginHost,
     pub(crate) scratch_l: Vec<f32>,
     pub(crate) scratch_r: Vec<f32>,
 }

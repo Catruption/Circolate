@@ -1,11 +1,11 @@
 //! Shim host management and processing.
 
 use super::*;
-use crate::hosting::vst::ffi::VstHost;
+use crate::hosting::plugin::PluginHost;
 use crate::mixer::state::ShimKey;
 
 pub(crate) struct ShimHost {
-    pub(crate) host: VstHost,
+    pub(crate) host: PluginHost,
     pub(crate) mix: f64,
     pub(crate) gain: f64,
     pub(crate) pan: f64,
@@ -16,7 +16,7 @@ impl Engine {
         &mut self,
         id: u32,
         key: ShimKey,
-        host: VstHost,
+        host: PluginHost,
         mix: f64,
         gain: f64,
         pan: f64,
@@ -43,10 +43,6 @@ impl Engine {
         all.sort();
         all.dedup();
         self.shim_chains_cache = all;
-    }
-
-    pub(crate) fn shim_count(&self) -> usize {
-        self.shims.len()
     }
 
     pub(crate) fn process_shims(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {

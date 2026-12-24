@@ -9,3 +9,5 @@ license = "GPL-3.0-or-later"
 circolate = { path = "../circolate" }
 eframe = { version = "0.27", default-features = true }
 cpal = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

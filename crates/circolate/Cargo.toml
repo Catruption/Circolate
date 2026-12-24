@@ -39,10 +39,3 @@ rayon = "1.10"
 
 [build-dependencies]
 cc = "1"
-
-[profile.release]
-opt-level = 3
-debug = false
-
-[profile.dev]
-opt-level = 0

@@ -10,7 +10,7 @@ use ratatui::{
 use crate::player::Transport;
 use crate::tui::theme::{Theme, Token};
 
-pub fn draw(f: &mut Frame<'_>, area: Rect, theme: &Theme, tp: &Transport, accent: Color) {
+pub(crate) fn draw(f: &mut Frame<'_>, area: Rect, theme: &Theme, tp: &Transport, accent: Color) {
     let w = 40u16.min(area.width.saturating_sub(4));
     let h = 10u16.min(area.height.saturating_sub(4));
     let x = area.x + (area.width.saturating_sub(w)) / 2;

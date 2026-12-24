@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::formats::flp::fidelity::Fidelity;
 use crate::deps::requires::Requires;
 use crate::formats::halotext::parse::{ShimEvent, HalotextEvent, HalotextPart};
 use crate::formats::chip::patch::Patch;
@@ -52,15 +51,10 @@ pub struct LyricLine {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct VgmInstrument {
-    pub(crate) iid: u16,
-    pub(crate) file_bytes: Vec<u8>,
-}
+pub(crate) struct VgmInstrument;
 
 pub(crate) struct Project {
-    pub(crate) source_dir: PathBuf,
     pub(crate) cover_path: Option<PathBuf>,
-    pub(crate) fidelity: Option<Fidelity>,
     pub(crate) parts: HashMap<String, HalotextPart>,
     pub(crate) part_hash: HashMap<String, u64>,
     pub(crate) samples: HashMap<u32, Arc<Sample>>,
@@ -82,10 +76,9 @@ pub(crate) struct Project {
     pub(crate) total_samples: i64,
     pub(crate) song_volume: f64,
     pub(crate) linear_pan: bool,
-    pub(crate) stereo_width: f32, // <--- NEW
+    pub(crate) stereo_width: f32,
     pub(crate) sample_rate: u32,
     pub(crate) title: String,
-    pub(crate) initial_bpm: f64,
     pub(crate) time_signature: (u32, u32),
     pub(crate) voice_count: usize,
     pub(crate) resolution_report: Vec<Resolution>,
@@ -105,9 +98,7 @@ impl Project {
     }
     pub(crate) fn empty(sample_rate: u32) -> Self {
         Project {
-            source_dir: PathBuf::new(),
             cover_path: None,
-            fidelity: None,
             parts: HashMap::new(),
             part_hash: HashMap::new(),
             samples: HashMap::new(),
@@ -129,10 +120,9 @@ impl Project {
             total_samples: 0,
             song_volume: 1.0,
             linear_pan: false,
-            stereo_width: 1.0, // <--- NEW
+            stereo_width: 1.0,
             sample_rate,
             title: "(no song)".into(),
-            initial_bpm: 120.0,
             time_signature: (4, 4),
             voice_count: 0,
             resolution_report: Vec::new(),
@@ -168,12 +158,6 @@ impl Project {
         }
     }
 
-    pub(crate) fn sample_for_part(&self, part_name: &str) -> Option<Arc<Sample>> {
-        let part = self.parts.get(part_name)?;
-        let id = self.path_to_id.get(&part.sample_path)?;
-        self.samples.get(id).cloned()
-    }
-
     /// Preview sample for the waveform renderer.  Checks the WAV map
     /// first, then the SF2 map.  SF2 lookups use the composite key from
     /// `HalotextPart::sf2_key()` so flattened refs like
@@ -204,43 +188,6 @@ impl Project {
             return Some(*iid);
         }
         None
-    }
-
-    /// Look up the insert chain for a part.  Accepts either a plain
-    /// path (WAV/VST/patch) or a bare SF2 path like `"samples/X.sf2"`.
-    /// For SF2 parts, all presets from one sf2 file typically route to
-    /// the same bus, so the first matching spec's iid is used.
-    pub(crate) fn chain_for_part(&self, part_path: &str) -> Option<&ProjectInsertChain> {
-        let iid = if let Some(inst) = self.vst_instruments.get(part_path) {
-            inst.iid
-        } else if let Some(spec) = self.sf2_engine_specs.get(part_path) {
-            spec.iid
-        } else if let Some(vgm) = self.vgm_instruments.get(part_path) {
-            vgm.iid
-        } else if let Some(pid) = self.patch_iids.get(part_path) {
-            *pid
-        } else if part_path.ends_with(".sf2") {
-            // Composite-key fallback for flattened SF2 refs
-            let prefix = format!("{}#", part_path);
-            self.sf2_engine_specs
-                .iter()
-                .find(|(k, _)| k.starts_with(&prefix))
-                .map(|(_, spec)| spec.iid)?
-        } else {
-            return None;
-        };
-        let bus = self.channel_to_insert.get(&iid)?;
-        self.chains.get(bus)
-    }
-
-    pub(crate) fn patch_for_part(&self, part_name: &str) -> Option<&Patch> {
-        let part = self.parts.get(part_name)?;
-        self.patch_instruments.get(&part.sample_path)
-    }
-
-    pub(crate) fn patch_iid_for_part(&self, part_name: &str) -> Option<u16> {
-        let part = self.parts.get(part_name)?;
-        self.patch_iids.get(&part.sample_path).copied()
     }
 
     pub(crate) fn shims_for_line_path(&self, li: usize, path: &str) -> Vec<&ShimEvent> {
@@ -318,20 +265,12 @@ impl Project {
         self.lines.get(li).map(|l| l.min_start).unwrap_or(0)
     }
 
-    pub(crate) fn line_end_sample(&self, li: usize) -> i64 {
-        self.lines.get(li).map(|l| l.max_end).unwrap_or(0)
-    }
-
     pub(crate) fn part_events(&self, name: &str) -> &[HalotextEvent] {
         self.parts.get(name).map(|p| p.events.as_slice()).unwrap_or(&[])
     }
 
     pub(crate) fn part_subs_per_beat(&self, name: &str) -> u32 {
         self.parts.get(name).map(|p| p.subs_per_beat).unwrap_or(4)
-    }
-
-    pub(crate) fn part_sample_offset(&self, name: &str) -> f64 {
-        self.parts.get(name).map(|p| p.sample_offset as f64).unwrap_or(0.0)
     }
 
     pub(crate) fn part_sample_offset_u32(&self, name: &str) -> u32 {

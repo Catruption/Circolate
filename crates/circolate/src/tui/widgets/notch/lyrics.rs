@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use crate::player::{Project, Transport};
 
-pub fn draw(f: &mut Frame<'_>, area: Rect, tp: &Transport, project: &Project) {
+pub(crate) fn draw(f: &mut Frame<'_>, area: Rect, tp: &Transport, project: &Project) {
     if project.lyrics.is_empty() {
         return;
     }

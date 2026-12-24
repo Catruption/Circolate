@@ -369,9 +369,6 @@ pub(super) fn build_song(
     let title = if m.title.is_empty() { base } else { &m.title };
 
     let mut song = Song::new(
-        title,
-        source_name,
-        "it2halotext",
         first_bpm,
         ROWS_PER_BEAT,
         (4, 4),

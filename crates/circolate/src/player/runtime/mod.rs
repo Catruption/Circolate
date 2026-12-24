@@ -6,4 +6,4 @@
 
 pub mod install;
 
-pub use install::{find_share_dir, install_all, InstallOptions};
+pub(crate) use install::{find_share_dir, install_all, InstallOptions};

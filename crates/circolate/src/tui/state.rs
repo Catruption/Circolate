@@ -394,7 +394,7 @@ pub struct PlayerState {
     pub last_left_click: Option<(Instant, u16, u16)>,
     pub last_reload_count: i64,
     pub reload_flash_until: Option<Instant>,
-    pub show_mixer: bool, // <--- NEW
+    pub show_mixer: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -579,11 +579,6 @@ impl QueueState {
         self.playing = Some(row);
         self.now_playing = Some(self.lines[row].text.clone());
     }
-
-    #[allow(dead_code)]
-    pub fn click(&mut self, _q: &Placed, _col: u16, _row: u16, _right: bool) -> Click {
-        Click::None
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -592,7 +587,7 @@ pub enum NotchTag {
     Settings,
     Analysis,
     Perf,
-    Mixer, // <--- NEW
+    Mixer,
 }
 
 #[derive(Debug, Clone)]
@@ -614,13 +609,6 @@ pub struct Placed {
 pub struct SpiralState {
     pub layout: SpiralLayout,
     pub rect: Rect,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Click {
-    None,
-    Rewind,
-    Play,
 }
 
 #[derive(Debug, Clone)]

@@ -1,7 +1,6 @@
 //! Pitch conversions: note names ⇄ MIDI ⇄ Hz.
 
 pub const C5_HZ: f64 = 523.2511306;
-#[allow(dead_code)]
 pub const NOTE_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];

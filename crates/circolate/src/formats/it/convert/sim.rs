@@ -60,8 +60,6 @@ pub(super) struct Voice {
 
     pub(super) sample: u32, // 1-based
     pub(super) note: u8,
-    #[allow(dead_code)]
-    pub(super) bpm: f64,
     pub(super) instrument: usize,
     pub(super) speed: u8,
     pub(super) envelope: Option<ITEnvelope>,
@@ -79,13 +77,11 @@ pub(super) struct Voice {
 }
 
 impl Voice {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         ch: u8,
         start: f64,
         sample: u32,
         note: u8,
-        bpm: f64,
         instrument: usize,
         speed: u8,
         envelope: Option<ITEnvelope>,
@@ -96,7 +92,6 @@ impl Voice {
             end: None,
             sample,
             note,
-            bpm,
             instrument,
             speed,
             envelope,
@@ -182,7 +177,6 @@ pub(super) struct Converter<'a> {
     pub(super) fake_ins: Instrument,
 
     pub(super) warn: Vec<(String, u32)>,
-    #[allow(dead_code)]
     pub(super) warn_detail: HashMap<String, String>,
 
     pub(super) voices: Vec<Voice>,
@@ -191,7 +185,6 @@ pub(super) struct Converter<'a> {
     pub(super) tempo_ramps: Vec<(f64, Vec<f64>)>,
     pub(super) executed_rows: Vec<ExecutedRow>,
 
-    #[allow(dead_code)]
     pub(super) comments: Vec<(f64, String)>,
     pub(super) loop_info: Option<(usize, usize, f64)>,
 
@@ -203,7 +196,6 @@ pub(super) struct Converter<'a> {
     pub(super) mem_w: u8,
 
     pub(super) total_rows: f64,
-    #[allow(dead_code)]
     pub(super) gvol_row: f64,
 }
 
@@ -866,7 +858,6 @@ impl<'a> Converter<'a> {
                 t + delay,
                 sidx,
                 mnote,
-                bpm,
                 ins_i,
                 speed,
                 envelope,

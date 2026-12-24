@@ -102,7 +102,7 @@ fn spiral_dirs(layout: &SpiralLayout, gx: usize, gy: usize) -> PathDirs {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw(
+pub(crate) fn draw(
     f: &mut Frame<'_>,
     area: Rect,
     tape_left: u16,

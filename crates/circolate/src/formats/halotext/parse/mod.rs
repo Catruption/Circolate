@@ -55,7 +55,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::formats::halotext::spec::{
-    active_event_prefix_glyphs, FIELD_DURATION, FIELD_SOURCE, PART_HEADER_SIGIL,
+    active_event_prefix_glyphs, FIELD_SOURCE,
 };
 
 // ── low-level text utilities ───────────────────────────────────────────
@@ -207,19 +207,6 @@ pub(crate) fn call_rx() -> &'static Regex {
     })
 }
 
-#[allow(dead_code)]
-fn part_header_rx() -> &'static Regex {
-    static RX: OnceLock<Regex> = OnceLock::new();
-    RX.get_or_init(|| {
-        let sigil = regex::escape(PART_HEADER_SIGIL);
-        let dur = regex::escape(FIELD_DURATION);
-        Regex::new(&format!(
-            r"^\s*{sigil}(\d+)\s*/\s*(\d+)\s*(?:{dur}([\d.]+)\s*)?\["
-        ))
-        .unwrap()
-    })
-}
-
 // ── config ─────────────────────────────────────────────────────────────
 
 fn parse_config(body: &str) -> Config {
@@ -256,7 +243,7 @@ fn parse_config(body: &str) -> Config {
                 }
             }
             "PanningLaw" => cfg.panning_law = value.trim().to_lowercase(),
-            "StereoWidth" => { // <--- NEW
+            "StereoWidth" => {
                 if let Some(v) = parse_f(value) {
                     cfg.stereo_width = v as f32;
                 }

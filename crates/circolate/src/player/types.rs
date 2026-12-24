@@ -53,9 +53,8 @@ impl VstInstrument {
             .and_then(|s| s.to_str())
             .unwrap_or("");
         index
-            .find_vst3(&self.name)
-            .or_else(|| index.find_vst3(stem))
-            .cloned()
+            .resolve_reference(&self.name)
+            .or_else(|| index.resolve_reference(stem))
     }
 }
 
@@ -103,7 +102,6 @@ pub(crate) struct Sf2VoiceSpec {
     pub sample_id: u32,
     pub pitch_hz: f64,
     pub env: Sf2VoiceEnvelope,
-    pub pan: f64,
 }
 
 #[derive(Clone)]
@@ -116,7 +114,6 @@ struct Sf2ZoneEntry {
     root_key: u8,
     tune_cents: i16,
     scale_tuning: i16,
-    pan: i16,
     env: Sf2VoiceEnvelope,
 }
 
@@ -126,14 +123,6 @@ pub(crate) struct Sf2Instrument {
 }
 
 impl Sf2Instrument {
-    pub(crate) fn rebased(&self, delta: u32) -> Sf2Instrument {
-        let mut zones = self.zones.clone();
-        for z in &mut zones {
-            z.sample_id += delta;
-        }
-        Sf2Instrument { zones }
-    }
-
     pub(crate) fn zone_count_hint(&self) -> u32 {
         self.zones.len() as u32
     }
@@ -142,7 +131,6 @@ impl Sf2Instrument {
         self.zones.first().map(|z| z.sample_id)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn resolve(
         &self,
         key: u8,
@@ -220,13 +208,11 @@ fn voice_for_zone(z: &Sf2ZoneEntry, key: u8, fine_pitch_cents: f64) -> Sf2VoiceS
         sample_id: z.sample_id,
         pitch_hz: C5_HZ * 2f64.powf(semitones / 12.0),
         env: z.env,
-        pan: (z.pan as f64 / 500.0).clamp(-1.0, 1.0),
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Sf2InstrumentOverrides {
-    pub pan: f64,
     pub gain: f32,
     pub tune_cents: i16,
     pub env: Sf2VoiceEnvelope,
@@ -302,16 +288,12 @@ pub(crate) fn build_sf2_instrument(
             sustain_fraction: attenuation_cb_to_linear(z.sustain_level_cb),
             release_sec,
         };
-        let (pan, tune_cents, env) = if let Some(o) = overrides {
+        let (tune_cents, env) = if let Some(o) = overrides {
             let mut env = o.env;
             env.peak = (env.peak * o.gain).clamp(0.0, 1.0);
-            (
-                (o.pan.clamp(-1.0, 1.0) * 500.0).round() as i16,
-             o.tune_cents,
-             env,
-            )
+            (o.tune_cents, env)
         } else {
-            (0, z.tune_cents, env)
+            (z.tune_cents, env)
         };
 
         zones.push(Sf2ZoneEntry {
@@ -323,7 +305,6 @@ pub(crate) fn build_sf2_instrument(
             root_key,
             tune_cents,
             scale_tuning: 100,
-            pan,
             env,
         });
     }
@@ -353,7 +334,6 @@ pub(crate) struct SlicexInstrument {
     pub(crate) amp_release_index: i32,
     pub(crate) speed_env: Option<Arc<Points>>,
     pub(crate) cut_env:   Option<Arc<Points>>,
-    pub(crate) lfo_env:   Option<Arc<Points>>,
     pub(crate) amp_amt:   f64,
     pub(crate) speed_amt: f64,
     pub(crate) cut_amt:   f64,

@@ -166,7 +166,7 @@ impl ChipPlayer {
         use crate::hosting::chip::ymfm::YmfmBackend;
 
         let chip = ym2612_chip_shell(clock);
-        let backend = YmfmBackend::new(clock, host_sr)?;
+        let backend = YmfmBackend::new(clock)?;
         let ratio = backend.step_rate() / host_sr as f64;
         let voice_names = backend.voices();
         let voice_scope: Vec<_> = backend.voices().iter()

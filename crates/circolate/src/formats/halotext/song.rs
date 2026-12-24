@@ -60,9 +60,6 @@ pub(crate) struct MeasureLine {
 }
 
 pub(crate) struct Song {
-    pub(crate) title: String,
-    pub(crate) source_name: String,
-    pub(crate) source_format: &'static str,
     pub(crate) tempo: f64,
     pub(crate) subs: u32,
     pub(crate) time_signature: (u32, u32),
@@ -83,9 +80,6 @@ pub(crate) struct Song {
 impl Song {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        title: &str,
-        source_name: &str,
-        source_format: &'static str,
         tempo: f64,
         subs: u32,
         time_signature: (u32, u32),
@@ -94,9 +88,6 @@ impl Song {
                       pitch_default: &'static str,
     ) -> Self {
         Song {
-            title: title.to_string(),
-            source_name: source_name.to_string(),
-            source_format,
             tempo,
             subs,
             time_signature,

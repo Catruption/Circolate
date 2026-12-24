@@ -28,7 +28,7 @@ pub struct AnalysisReport {
 /// Static per-line motion markers used by note rendering. Keep this separate
 /// from the full theory report so ordinary tracker redraws don't rebuild a
 /// 17-measure analysis every frame.
-pub fn motion_highlights(project: &Project, line_idx: usize) -> Vec<(usize, i64)> {
+pub(crate) fn motion_highlights(project: &Project, line_idx: usize) -> Vec<(usize, i64)> {
     let t = std::time::Instant::now();
     let out = motion_highlights_inner(project, line_idx);
     crate::player::perf::record_motion(t.elapsed().as_nanos() as u64);
@@ -101,7 +101,7 @@ fn mean_pitch(notes: &[N]) -> f64 {
     notes.iter().map(|n| n.pitch as f64).sum::<f64>() / notes.len() as f64
 }
 
-pub fn analyze(project: &Project, tp: &Transport, line_idx: usize) -> AnalysisReport {
+pub(crate) fn analyze(project: &Project, tp: &Transport, line_idx: usize) -> AnalysisReport {
     let t = std::time::Instant::now();
     let out = analyze_inner(project, tp, line_idx);
     crate::player::perf::record_analysis(t.elapsed().as_nanos() as u64);

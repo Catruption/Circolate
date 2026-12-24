@@ -12,7 +12,7 @@ use crate::formats::flp::fidelity::FIDELITY_FILENAME;
 use crate::player::{self, Cache, Loader, Msg, Project, Transport};
 
 pub struct ReloadSlot {
-    pub pending: Mutex<Option<(Arc<Project>, Arc<Mutex<Cache>>)>>,
+    pub(crate) pending: Mutex<Option<(Arc<Project>, Arc<Mutex<Cache>>)>>,
 }
 
 type Signature = Vec<(PathBuf, u64, Option<SystemTime>)>;
@@ -45,7 +45,7 @@ fn signature(main: &Path) -> Signature {
     .collect()
 }
 
-pub fn watch_for_changes(
+pub(crate) fn watch_for_changes(
     path: PathBuf,
     rate: u32,
     use_cache: bool,
@@ -82,7 +82,7 @@ pub fn watch_for_changes(
         last_sig = cur;
 
         if let Ok((project, cache)) = player::load_project(&path, rate, use_cache, true) {
-            // NEW: Sync the new project's width to the transport
+            // Sync the new project's width to the transport
             tp.stereo_width.store(project.stereo_width.to_bits(), Ordering::Release);
 
             if let Ok(mut g) = slot.pending.lock() {
@@ -92,7 +92,7 @@ pub fn watch_for_changes(
     }
 }
 
-pub fn worker(
+pub(crate) fn worker(
     mut loader: Loader,
     tx: Sender<Msg>,
     tp: Arc<Transport>,

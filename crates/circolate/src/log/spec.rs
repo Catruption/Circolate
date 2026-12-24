@@ -5,7 +5,6 @@
 //!
 //! Regenerate the docs with:  UPDATE_DOCS=1 cargo test logs_md
 
-#![allow(dead_code)]
 
 use std::fmt::Write as _;
 

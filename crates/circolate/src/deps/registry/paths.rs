@@ -45,6 +45,8 @@ const DEFAULT_USER_DIRS: &[&str] = &[".vst3", ".vst", ".lxvst", ".lv2", ".clap"]
 const DEFAULT_REPO_DIRS: &[&str] = &[
     "plugins",
     "plugins/vst3",
+    "plugins/clap",
+    "plugins/lynx",
 ];
 
 /// The directory where shipped native-effect artifacts live.  Sits

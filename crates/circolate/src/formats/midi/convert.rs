@@ -112,9 +112,6 @@ pub(crate) fn convert(
     .unwrap_or("(untitled)");
 
     let mut song = Song::new(
-        &title,
-        source_name,
-        "midi2halotext",
         mf.initial_bpm,
         subs,
         (num as u32, den as u32),

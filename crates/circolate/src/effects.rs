@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-use crate::hosting::vst::ffi::VstHost;
+use crate::hosting::plugin::PluginHost;
 
 #[derive(Debug, Deserialize)]
 struct Config {
@@ -35,7 +35,7 @@ struct Entry {
 }
 
 pub struct EffectChain {
-    hosts:  Vec<VstHost>,
+    hosts:  Vec<PluginHost>,
     labels: Vec<String>,
 }
 
@@ -85,12 +85,12 @@ impl EffectChain {
                 None => Vec::new(),
             };
 
-            let Some(path_str) = plugin_path.to_str() else {
+            if plugin_path.to_str().is_none() {
                 crate::log_event!("player.master_fx.non_utf8", name: entry.name);
                 continue;
-            };
+            }
 
-            match VstHost::load(path_str, &state_bytes, sample_rate) {
+            match PluginHost::load(&plugin_path, Some(&entry.name), &state_bytes, sample_rate) {
                 Ok(host) => {
                     crate::log_event!("player.master_fx.loaded", name: entry.name.clone());
                     hosts.push(host);
