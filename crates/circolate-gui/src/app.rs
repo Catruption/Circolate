@@ -3064,22 +3064,6 @@ fn segment_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (p - (a + ab * t)).length()
 }
 
-fn fill_between(painter: &egui::Painter, samples: &[Pos2], baseline: impl Fn(f32) -> f32, fill: Color32) {
-    for w in samples.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if (b.x - a.x).abs() < 0.01 {
-            continue;
-        }
-        let quad = vec![
-            a,
-            b,
-            Pos2::new(b.x, baseline(b.x)),
-            Pos2::new(a.x, baseline(a.x)),
-        ];
-        painter.add(egui::Shape::convex_polygon(quad, fill, Stroke::NONE));
-    }
-}
-
 fn draw_property_shape(
     painter: &egui::Painter,
     plot: Rect,
@@ -3092,37 +3076,18 @@ fn draw_property_shape(
     }
     let [r, g, b] = prop.rgb();
     let color = Color32::from_rgba_unmultiplied(r, g, b, (255.0 * alpha) as u8);
-    let fill = Color32::from_rgba_unmultiplied(r, g, b, (50.0 * alpha) as u8);
     let stroke = Stroke::new(if alpha > 0.6 { 2.5_f32 } else { 1.2_f32 }, color);
     match prop {
-        Property::Pitch => {
-            // Position/path: main Bezier line with soft fill under it.
-            fill_between(painter, samples, |_| plot.bottom(), fill);
-            painter.add(egui::Shape::line(samples.to_vec(), stroke));
-        }
-        Property::Volume => {
-            // Mass/weight: filled envelope/bar height.
-            fill_between(
-                painter,
-                samples,
-                |_| plot.bottom(),
-                Color32::from_rgba_unmultiplied(r, g, b, (75.0 * alpha) as u8),
-            );
+        Property::Pitch | Property::Volume | Property::Cutoff => {
             painter.add(egui::Shape::line(samples.to_vec(), stroke));
         }
         Property::Pan => {
-            // Distance from center line.
+            // Center guide line, no fill.
             let mid = plot.center().y;
             painter.line_segment(
                 [Pos2::new(plot.left(), mid), Pos2::new(plot.right(), mid)],
                 Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(r, g, b, (70.0 * alpha) as u8)),
             );
-            fill_between(painter, samples, |_| mid, fill);
-            painter.add(egui::Shape::line(samples.to_vec(), stroke));
-        }
-        Property::Cutoff => {
-            // Opening/closing boundary/ceiling: fill from the top down to the curve.
-            fill_between(painter, samples, |_| plot.top(), fill);
             painter.add(egui::Shape::line(samples.to_vec(), stroke));
         }
         Property::Resonance => {
