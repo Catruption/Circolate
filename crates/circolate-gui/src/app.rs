@@ -59,6 +59,8 @@ pub struct App {
     pending_undo: Option<Project>,
     /// True while a text field has keyboard focus.
     text_focus: bool,
+    /// Node time (normalized x) while right-dragging a node to create a split.
+    split_drag: Option<f32>,
 }
 
 impl App {
@@ -92,6 +94,7 @@ impl App {
             last_snapshot,
             pending_undo: None,
             text_focus: false,
+            split_drag: None,
         };
         if let Some(e) = &app.audio.error {
             app.status = format!("{} (audio output unavailable: {e})", app.status);
@@ -110,6 +113,31 @@ impl App {
                 .get(i)
                 .map(|p| &p.curves)
                 .unwrap_or(&self.project.curves),
+        }
+    }
+
+    fn active_splits(&self) -> &Vec<Split> {
+        match self.scope {
+            Scope::Shape => &self.project.splits,
+            Scope::Pattern(i) => self
+                .project
+                .patterns
+                .get(i)
+                .map(|p| &p.splits)
+                .unwrap_or(&self.project.splits),
+        }
+    }
+
+    fn active_splits_mut(&mut self) -> &mut Vec<Split> {
+        match self.scope {
+            Scope::Shape => &mut self.project.splits,
+            Scope::Pattern(i) => {
+                if i < self.project.patterns.len() {
+                    &mut self.project.patterns[i].splits
+                } else {
+                    &mut self.project.splits
+                }
+            }
         }
     }
 
@@ -503,6 +531,7 @@ impl App {
                     self.undo_stack.clear();
                     self.redo_stack.clear();
                     self.pending_undo = None;
+                    self.split_drag = None;
                     self.last_snapshot = self.project.clone();
                     self.status = format!("Loaded project from {path}");
                 }
@@ -1477,6 +1506,49 @@ impl App {
         }
     }
 
+    // ── drawing: splits ────────────────────────────────────────────────
+
+    fn draw_splits(&self, ui: &mut egui::Ui, plot: Rect) {
+        let painter = ui.painter_at(plot.expand(2.0));
+        let splits = self.active_splits().clone();
+        let bars = self.scope_bars();
+        let split_color = Color32::from_rgb(255, 96, 96);
+        for (i, s) in splits.iter().enumerate() {
+            let x = self.norm_to_pos(plot, s.x, 0.0).x;
+            if x < plot.left() - 4.0 || x > plot.right() + 4.0 {
+                continue;
+            }
+            painter.line_segment(
+                [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+                Stroke::new(1.5_f32, split_color),
+            );
+            painter.circle_filled(Pos2::new(x, plot.top() + 8.0), 4.0, split_color);
+            painter.text(
+                Pos2::new(x + 5.0, plot.bottom() - 22.0),
+                egui::Align2::LEFT_TOP,
+                format!("split {} · bar {:.2}", i + 1, s.x * bars + 1.0),
+                egui::FontId::proportional(10.0),
+                split_color,
+            );
+        }
+        if let Some(x) = self.split_drag {
+            let px = self.norm_to_pos(plot, x, 0.0).x;
+            if px >= plot.left() - 4.0 && px <= plot.right() + 4.0 {
+                painter.line_segment(
+                    [Pos2::new(px, plot.top()), Pos2::new(px, plot.bottom())],
+                    Stroke::new(2.5_f32, Color32::from_rgba_unmultiplied(255, 150, 150, 210)),
+                );
+                painter.text(
+                    Pos2::new(px + 5.0, plot.top() + 22.0),
+                    egui::Align2::LEFT_TOP,
+                    "split (release to place)",
+                    egui::FontId::proportional(10.0),
+                    split_color,
+                );
+            }
+        }
+    }
+
     // ── drawing: curves ────────────────────────────────────────────────
 
     fn draw_curves(&mut self, ui: &mut egui::Ui, plot: Rect) {
@@ -1605,7 +1677,19 @@ impl App {
 
             let pr = Rect::from_center_size(ppos, Vec2::splat(18.0));
             let resp = ui.interact(pr, ui.id().with(("pt", i)), Sense::click_and_drag());
-            if resp.dragged() {
+            // Right-drag off a node creates a split at the node's time (video-editor style).
+            if resp.dragged_by(egui::PointerButton::Secondary) {
+                let far = ui.input(|inp| {
+                    match (inp.pointer.press_origin(), inp.pointer.interact_pos()) {
+                        (Some(o), Some(c)) => o.distance(c) > 12.0,
+                        _ => false,
+                    }
+                });
+                if far || self.split_drag.is_some() {
+                    self.split_drag = Some(curve.points[i].x);
+                }
+            }
+            if resp.dragged_by(egui::PointerButton::Primary) {
                 self.selected = Some(i);
                 let d = resp.drag_delta();
                 curve.points[i].x =
@@ -1627,7 +1711,7 @@ impl App {
             if resp.clicked() {
                 self.selected = Some(i);
             }
-            if resp.secondary_clicked() {
+            if resp.secondary_clicked() && self.split_drag.is_none() {
                 remove_node = Some(i);
             }
             let [r, g, b] = active.rgb();
@@ -1830,6 +1914,20 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Create a split at normalized x in the current pattern (or song shape).
+    fn commit_split(&mut self, x: f32) {
+        let x = x.clamp(0.0, 1.0);
+        let bars = self.scope_bars();
+        if self.active_splits().iter().any(|s| (s.x - x).abs() < 0.004) {
+            self.status = "A split already exists there.".to_owned();
+            return;
+        }
+        let splits = self.active_splits_mut();
+        splits.push(Split { x });
+        splits.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+        self.status = format!("Added split at bar {:.2}.", x * bars + 1.0);
     }
 
     /// Right click on a curve: straighten a bent segment, or add a node on a
@@ -2994,8 +3092,23 @@ impl eframe::App for App {
             self.draw_event_strip(ui, plot);
             self.draw_regions(ui, plot, avail);
             self.draw_curves(ui, plot);
+            self.draw_splits(ui, plot);
             self.draw_playhead(ui, plot);
         });
+        // A right-drag that left a node places a split on release.
+        let (right_down, right_released) = ctx.input(|i| {
+            (
+                i.pointer.button_down(egui::PointerButton::Secondary),
+                i.pointer.button_released(egui::PointerButton::Secondary),
+            )
+        });
+        if !right_down {
+            if let Some(x) = self.split_drag.take() {
+                if right_released {
+                    self.commit_split(x);
+                }
+            }
+        }
         self.commit_undo(ctx);
     }
 }

@@ -420,6 +420,14 @@ pub struct Section {
     pub loop_block: bool,
 }
 
+/// A time cut in a pattern, like a split in a video editor. The slices between
+/// splits are the trains: each slice can get its own instrument.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Split {
+    /// Time of the cut, normalized 0..1 within the pattern or song shape.
+    pub x: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pattern {
     pub name: String,
@@ -427,6 +435,9 @@ pub struct Pattern {
     pub curves: Vec<Curve>,
     #[serde(default)]
     pub cycles: Vec<Cycle>,
+    /// Time cuts that split the pattern into trains.
+    #[serde(default)]
+    pub splits: Vec<Split>,
 }
 
 impl Pattern {
@@ -436,6 +447,7 @@ impl Pattern {
             length_bars: length_bars.max(1.0),
             curves: default_curves(),
             cycles: default_cycles(),
+            splits: Vec::new(),
         }
     }
 }
@@ -529,6 +541,9 @@ pub struct Project {
     pub patterns: Vec<Pattern>,
     #[serde(default)]
     pub instances: Vec<Instance>,
+    /// Time cuts in the song shape.
+    #[serde(default)]
+    pub splits: Vec<Split>,
 }
 
 pub fn default_curves() -> Vec<Curve> {
@@ -585,6 +600,7 @@ impl Default for Project {
             (0.75, 0.22),
             (1.00, 0.40),
         ]);
+        pattern_a.splits = vec![Split { x: 0.5 }];
 
         let mut pattern_b = Pattern::new("pattern B", 4.0);
         pattern_b.curves[Property::Pitch.index()] = contour(&[
@@ -618,6 +634,7 @@ impl Default for Project {
                 Section { name: "loop B".to_owned(), start_bar: 5.0, end_bar: 8.0, loop_block: true },
             ],
             patterns: vec![pattern_a, pattern_b],
+            splits: vec![Split { x: 0.25 }, Split { x: 0.625 }],
             instances: vec![
                 Instance {
                     pattern: 0,
@@ -673,11 +690,13 @@ impl Project {
         }
         self.bars = self.bars.clamp(1, 512);
         normalize_curves(&mut self.curves, &mut self.cycles);
+        normalize_splits(&mut self.splits);
         for pat in &mut self.patterns {
             if !pat.length_bars.is_finite() || pat.length_bars <= 0.0 {
                 pat.length_bars = 1.0;
             }
             normalize_curves(&mut pat.curves, &mut pat.cycles);
+            normalize_splits(&mut pat.splits);
         }
         let pattern_count = self.patterns.len();
         self.instances.retain(|i| i.pattern < pattern_count);
@@ -716,6 +735,18 @@ impl Project {
             sec.end_bar = sec.end_bar.clamp(sec.start_bar, max_bar);
         }
     }
+}
+
+/// Keep splits finite, inside 0..1, sorted, and without near-duplicates.
+fn normalize_splits(splits: &mut Vec<Split>) {
+    for s in splits.iter_mut() {
+        if !s.x.is_finite() {
+            s.x = 0.0;
+        }
+        s.x = s.x.clamp(0.0, 1.0);
+    }
+    splits.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+    splits.dedup_by(|a, b| (a.x - b.x).abs() < 1e-4);
 }
 
 fn normalize_curves(curves: &mut Vec<Curve>, cycles: &mut Vec<Cycle>) {
@@ -1015,6 +1046,19 @@ mod tests {
         let old = Project::from_json(old).unwrap();
         assert_eq!(old.curves[0].curve_type, CurveType::Bezier);
         assert_eq!(old.curves[0].points[0].bend, 0.0);
+    }
+
+    #[test]
+    fn splits_are_clamped_sorted_and_deduped() {
+        let json = r#"{"version":1,"bpm":120.0,"bars":4,"curves":[],"regions":[],"events":[],
+            "splits":[{"x":1.7},{"x":-0.2},{"x":0.5},{"x":0.50005}]}"#;
+        let p = Project::from_json(json).unwrap();
+        let xs: Vec<f32> = p.splits.iter().map(|s| s.x).collect();
+        assert_eq!(xs.len(), 3);
+        assert!((xs[0] - 0.0).abs() < 1e-6);
+        assert!((xs[1] - 0.5).abs() < 1e-6);
+        assert!((xs[2] - 1.0).abs() < 1e-6);
+        assert!(p.patterns.is_empty());
     }
 
     #[test]
