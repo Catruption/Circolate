@@ -29,7 +29,11 @@ pub struct App {
     selected: Option<usize>,
     selected_instance: Option<usize>,
     selected_section: Option<usize>,
-    playing: bool,
+    /// Transport speed: 0 = paused, positive = forward, negative = reverse.
+    /// Magnitude is the speed multiplier (1, 4, 16), same as the player.
+    speed: i64,
+    /// Last arrow direction key press: (forward, when). Fast repeats speed up.
+    last_dir: Option<(bool, Instant)>,
     playhead_t: f32,
     last_tick: Instant,
     snap: bool,
@@ -67,11 +71,12 @@ impl App {
             selected: Some(2),
             selected_instance: None,
             selected_section: None,
-            playing: false,
+            speed: 0,
+            last_dir: None,
             playhead_t: 0.0,
             last_tick: Instant::now(),
             snap: true,
-            status: "Left-drag nodes, curve, or split handles. Double-click curve adds a node. Right-click a node removes it, right-click a curve straightens it. Middle-click adds/removes splits; wheel between splits pushes a wall; Ctrl+wheel zooms. F frames, Ctrl+Z undoes.".to_owned(),
+            status: "Left-drag nodes, curve, or split handles. Double-click curve adds a node. Right-click a node removes it, right-click a curve straightens it. Middle-click adds/removes splits; wheel between splits pushes a wall; Ctrl+wheel zooms. Space plays, arrows play/reverse and set speed (same as the player), Home stops, [ ] bars, Up/Down volume, M mute.".to_owned(),
             show_waveform: true,
             audio_path: String::new(),
             project_path: "shape-project.json".to_owned(),
@@ -354,7 +359,7 @@ impl App {
     }
 
     fn advance_playhead(&mut self, dt: f32) {
-        if !self.playing {
+        if self.speed == 0 {
             return;
         }
         if self.audio_ready() {
@@ -362,37 +367,107 @@ impl App {
             return;
         }
         let total = self.total_seconds().max(0.001);
-        self.playhead_t += dt / total;
-        if self.playhead_t >= 1.0 {
-            self.playhead_t = self.playhead_t.rem_euclid(1.0);
-        }
+        self.playhead_t = (self.playhead_t + self.speed as f32 * dt / total).rem_euclid(1.0);
     }
 
-    fn toggle_play(&mut self) {
-        if self.audio_ready() {
-            if self.audio.is_playing() {
-                self.audio.pause();
-                self.playing = false;
-                self.status = "Paused.".to_owned();
-            } else {
-                self.audio.play();
-                self.playing = true;
-                self.status = "Playing audio.".to_owned();
-            }
+    /// Player arrow-key rule: right = play forward, left = reverse. Pressing the
+    /// same direction again pauses; pressing quickly again steps the speed up
+    /// (1x, 4x, 16x). Changing direction starts at 1x in the new direction.
+    fn handle_direction(&mut self, forward: bool) {
+        const SPEED_STEPS: [i64; 3] = [1, 4, 16];
+        const HOLD_WINDOW_MS: u128 = 250;
+        let now = Instant::now();
+        let is_hold = matches!(
+            self.last_dir,
+            Some((last, t)) if last == forward && now.duration_since(t).as_millis() < HOLD_WINDOW_MS
+        );
+        self.last_dir = Some((forward, now));
+        let cur = self.speed;
+        let sign: i64 = if forward { 1 } else { -1 };
+        let next = if is_hold {
+            let mag = if cur.signum() == sign { cur.unsigned_abs() as i64 } else { 0 };
+            SPEED_STEPS
+                .iter()
+                .copied()
+                .find(|s| *s > mag)
+                .unwrap_or(*SPEED_STEPS.last().unwrap())
+                * sign
+        } else if cur.signum() == sign {
+            0
         } else {
-            self.playing = !self.playing;
-            self.status = if self.playing {
-                "Playing visual timeline (no audio output).".to_owned()
-            } else {
-                "Paused.".to_owned()
-            };
+            sign
+        };
+        self.apply_speed(next);
+    }
+
+    fn apply_speed(&mut self, speed: i64) {
+        self.speed = speed;
+        if self.audio_ready() {
+            self.audio.set_speed(speed as f32);
+        }
+        self.status = if speed == 0 {
+            "Paused.".to_owned()
+        } else if speed > 0 {
+            format!("Playing forward at {speed}x.")
+        } else {
+            format!("Playing reverse at {}x.", speed.abs())
+        };
+    }
+
+    fn pause_playback(&mut self) {
+        self.last_dir = None;
+        self.apply_speed(0);
+        if self.audio_ready() {
+            self.audio.pause();
         }
     }
 
+    /// Space and the Play button: play forward, or pause when already moving.
+    fn toggle_play(&mut self) {
+        if self.speed != 0 {
+            self.pause_playback();
+        } else {
+            self.last_dir = None;
+            self.handle_direction(true);
+        }
+    }
+
+    /// Home and Stop: stop at the start of the song, like the player.
     fn stop_playback(&mut self) {
+        self.last_dir = None;
+        self.speed = 0;
         self.audio.stop();
-        self.playing = false;
         self.playhead_t = 0.0;
+    }
+
+    /// Up/Down volume step, 5% like the player.
+    fn step_volume(&mut self, delta: f32) {
+        let v = (self.audio.volume() + delta).clamp(0.0, 1.0);
+        self.audio.set_volume(v);
+        self.status = format!(
+            "Volume {:.0}%{}",
+            v * 100.0,
+            if self.audio.muted() { " (muted)" } else { "" }
+        );
+    }
+
+    fn toggle_mute(&mut self) {
+        let muted = !self.audio.muted();
+        self.audio.set_muted(muted);
+        self.status = if muted { "Muted.".to_owned() } else { "Unmuted.".to_owned() };
+    }
+
+    /// [ and ] seek to the previous or next bar, like the player's measures.
+    fn seek_bar(&mut self, forward: bool) {
+        let bars = self.scope_bars().max(1.0);
+        let cur_bar = (self.playhead_t * bars).floor();
+        let target = if forward {
+            (cur_bar + 1.0).min(bars)
+        } else {
+            (cur_bar - 1.0).max(0.0)
+        };
+        self.set_playhead((target / bars).clamp(0.0, 1.0));
+        self.status = format!("Bar {:.0} of {:.0}.", target.min(bars - 1.0) + 1.0, bars);
     }
 
     fn set_playhead(&mut self, t: f32) {
@@ -469,8 +544,9 @@ impl App {
                 self.scope = Scope::Shape;
                 self.fit_view();
                 self.selected_section = None;
+                self.last_dir = None;
+                self.speed = 0;
                 self.playhead_t = 0.0;
-                self.playing = false;
             }
             Err(e) => {
                 self.status = format!("Audio load failed: {e:#}");
@@ -510,7 +586,8 @@ impl App {
                     self.active_property = Property::Pitch;
                     self.selected = None;
                     self.selected_instance = None;
-                    self.playing = false;
+                    self.speed = 0;
+                    self.last_dir = None;
                     self.playhead_t = 0.0;
                     self.audio.stop();
                     self.fit_view();
@@ -2170,14 +2247,62 @@ impl App {
         }
         ui.separator();
 
-                // Transport.
+        // Transport: same keys as the player (Right = forward, Left = reverse,
+        // Home = stop, Up/Down = volume, M = mute).
         ui.horizontal_wrapped(|ui| {
-            if ui.button(if self.playing { "Pause" } else { "Play" }).clicked() {
-                self.toggle_play();
+            if ui
+                .button(if self.speed > 0 { "Pause" } else { "Play (Right)" })
+                .on_hover_text("Right arrow: play forward. Press again to pause. Press fast again for 4x or 16x.")
+                .clicked()
+            {
+                if self.speed > 0 {
+                    self.pause_playback();
+                } else {
+                    self.last_dir = None;
+                    self.handle_direction(true);
+                }
             }
-            if ui.button("Stop").clicked() {
+            if ui
+                .button("Reverse (Left)")
+                .on_hover_text("Left arrow: play reverse. Press again to pause. Press fast again for 4x or 16x.")
+                .clicked()
+            {
+                if self.speed < 0 {
+                    self.pause_playback();
+                } else {
+                    self.last_dir = None;
+                    self.handle_direction(false);
+                }
+            }
+            if ui
+                .button("Stop (Home)")
+                .on_hover_text("Home: stop and go back to the start")
+                .clicked()
+            {
                 self.stop_playback();
-                self.status = "Stopped.".to_owned();
+                self.status = "Stopped at start.".to_owned();
+            }
+            ui.small(match self.speed {
+                0 => "paused".to_owned(),
+                s if s > 0 => format!("forward {s}x"),
+                s => format!("reverse {}x", s.abs()),
+            });
+            if ui.button("vol -").on_hover_text("Down arrow").clicked() {
+                self.step_volume(-0.05);
+            }
+            if ui.button("vol +").on_hover_text("Up arrow").clicked() {
+                self.step_volume(0.05);
+            }
+            ui.small(format!(
+                "{:.0}%{}",
+                self.audio.volume() * 100.0,
+                if self.audio.muted() { " (muted)" } else { "" }
+            ));
+            if ui
+                .button(if self.audio.muted() { "unmute (M)" } else { "mute (M)" })
+                .clicked()
+            {
+                self.toggle_mute();
             }
             if ui
                 .add_enabled(!self.undo_stack.is_empty(), egui::Button::new("Undo"))
@@ -2218,7 +2343,7 @@ impl App {
             if ui.button("+").on_hover_text("Zoom in").clicked() {
                 self.zoom_at(focus, 0.8);
             }
-            if ui.button("Fit").on_hover_text("Show the whole scope").clicked() {
+            if ui.button("Fit").on_hover_text("Show the whole scope (0)").clicked() {
                 self.fit_view();
             }
             if ui.button("Frame").on_hover_text("Frame the selection (F)").clicked() {
@@ -2990,15 +3115,44 @@ impl eframe::App for App {
         let dt = (now - self.last_tick).as_secs_f32().min(0.05);
         self.last_tick = now;
         self.advance_playhead(dt);
-        if self.playing {
+        if self.speed != 0 {
             ctx.request_repaint();
         }
         let text_focus_prev = self.text_focus;
         self.text_focus = false;
 
         if !ctx.wants_keyboard_input() {
-            if ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.any()) {
-                self.toggle_play();
+            let plain = ctx.input(|i| !i.modifiers.any());
+            if plain {
+                // Player-style transport keys.
+                if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+                    self.toggle_play();
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                    self.handle_direction(true);
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                    self.handle_direction(false);
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                    self.step_volume(0.05);
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                    self.step_volume(-0.05);
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::Home)) {
+                    self.stop_playback();
+                    self.status = "Stopped at start.".to_owned();
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::OpenBracket)) {
+                    self.seek_bar(false);
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::CloseBracket)) {
+                    self.seek_bar(true);
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::M)) {
+                    self.toggle_mute();
+                }
             }
             if ctx.input(|i| {
                 i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)
@@ -3014,7 +3168,7 @@ impl eframe::App for App {
                     && ((i.modifiers.shift && i.key_pressed(egui::Key::Z))
                         || i.key_pressed(egui::Key::Y));
                 let frame = i.key_pressed(egui::Key::F);
-                let fit = i.key_pressed(egui::Key::Home) || i.key_pressed(egui::Key::Num0);
+                let fit = i.key_pressed(egui::Key::Num0);
                 (undo, redo, frame, fit)
             });
             if undo {

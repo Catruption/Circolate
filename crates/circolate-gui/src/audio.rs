@@ -18,7 +18,10 @@ struct PlaybackState {
     source_rate: f64,
     position_frames: f64,
     playing: bool,
+    /// Playback speed multiplier. Positive plays forward, negative plays reverse.
+    speed: f32,
     volume: f32,
+    muted: bool,
 }
 
 pub struct AudioPlayer {
@@ -34,7 +37,9 @@ impl AudioPlayer {
             source_rate: 44_100.0,
             position_frames: 0.0,
             playing: false,
+            speed: 1.0,
             volume: 0.45,
+            muted: false,
         }));
 
         let host = cpal::default_host();
@@ -76,14 +81,17 @@ impl AudioPlayer {
                             }
                             return;
                         }
-                        let step = st.source_rate / output_rate;
+                        let step = st.source_rate / output_rate * st.speed as f64;
                         let len = st.samples.len() as f64;
+                        let gain = if st.muted { 0.0 } else { st.volume };
                         for frame in data.chunks_mut(channels) {
-                            let idx = st.position_frames as usize;
-                            let sample = st.samples.get(idx).copied().unwrap_or(0.0) * st.volume;
+                            let idx = st.position_frames.floor().clamp(0.0, len - 1.0) as usize;
+                            let sample = st.samples.get(idx).copied().unwrap_or(0.0) * gain;
                             st.position_frames += step;
                             if st.position_frames >= len {
-                                st.position_frames = 0.0;
+                                st.position_frames -= len;
+                            } else if st.position_frames < 0.0 {
+                                st.position_frames += len;
                             }
                             for v in frame {
                                 *v = sample;
@@ -106,14 +114,17 @@ impl AudioPlayer {
                             }
                             return;
                         }
-                        let step = st.source_rate / output_rate;
+                        let step = st.source_rate / output_rate * st.speed as f64;
                         let len = st.samples.len() as f64;
+                        let gain = if st.muted { 0.0 } else { st.volume };
                         for frame in data.chunks_mut(channels) {
-                            let idx = st.position_frames as usize;
-                            let sample = st.samples.get(idx).copied().unwrap_or(0.0) * st.volume;
+                            let idx = st.position_frames.floor().clamp(0.0, len - 1.0) as usize;
+                            let sample = st.samples.get(idx).copied().unwrap_or(0.0) * gain;
                             st.position_frames += step;
                             if st.position_frames >= len {
-                                st.position_frames = 0.0;
+                                st.position_frames -= len;
+                            } else if st.position_frames < 0.0 {
+                                st.position_frames += len;
                             }
                             let v = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
                             for out in frame {
@@ -137,14 +148,17 @@ impl AudioPlayer {
                             }
                             return;
                         }
-                        let step = st.source_rate / output_rate;
+                        let step = st.source_rate / output_rate * st.speed as f64;
                         let len = st.samples.len() as f64;
+                        let gain = if st.muted { 0.0 } else { st.volume };
                         for frame in data.chunks_mut(channels) {
-                            let idx = st.position_frames as usize;
-                            let sample = st.samples.get(idx).copied().unwrap_or(0.0) * st.volume;
+                            let idx = st.position_frames.floor().clamp(0.0, len - 1.0) as usize;
+                            let sample = st.samples.get(idx).copied().unwrap_or(0.0) * gain;
                             st.position_frames += step;
                             if st.position_frames >= len {
-                                st.position_frames = 0.0;
+                                st.position_frames -= len;
+                            } else if st.position_frames < 0.0 {
+                                st.position_frames += len;
                             }
                             let v = (sample.clamp(-1.0, 1.0) * 32767.0 + 32768.0) as u16;
                             for out in frame {
@@ -194,9 +208,11 @@ impl AudioPlayer {
         st.playing = false;
     }
 
-    pub fn play(&self) {
+    /// Set the playback speed. 0 = pause, positive = forward, negative = reverse.
+    pub fn set_speed(&self, speed: f32) {
         let mut st = self.state.lock().unwrap();
-        st.playing = true;
+        st.speed = speed;
+        st.playing = speed != 0.0;
     }
 
     pub fn pause(&self) {
@@ -225,10 +241,6 @@ impl AudioPlayer {
         }
     }
 
-    pub fn is_playing(&self) -> bool {
-        self.state.lock().unwrap().playing
-    }
-
     pub fn volume(&self) -> f32 {
         self.state.lock().unwrap().volume
     }
@@ -236,6 +248,14 @@ impl AudioPlayer {
     pub fn set_volume(&self, volume: f32) {
         let mut st = self.state.lock().unwrap();
         st.volume = volume.clamp(0.0, 1.0);
+    }
+
+    pub fn muted(&self) -> bool {
+        self.state.lock().unwrap().muted
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.state.lock().unwrap().muted = muted;
     }
 }
 
