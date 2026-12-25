@@ -64,10 +64,6 @@ impl Engine {
         self.shim_chains_cache = all;
     }
 
-    pub(crate) fn shim_count(&self) -> usize {
-        self.shims.len()
-    }
-
     pub(crate) fn process_shims(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let len = out_l.len();
 

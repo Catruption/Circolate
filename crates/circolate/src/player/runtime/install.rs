@@ -63,7 +63,7 @@ pub struct InstallReport {
 }
 
 /// The single engine setup entry point.
-pub fn install_all(
+pub(crate) fn install_all(
     engine: &mut Engine,
     project: &player::Project,
     opts: &InstallOptions<'_>,
@@ -133,7 +133,7 @@ fn vst_mixer_paths(project: &player::Project) -> HashMap<u16, String> {
     out
 }
 
-pub fn install_vst_hosts(
+pub(crate) fn install_vst_hosts(
     engine: &mut Engine,
     project: &player::Project,
     fallback_gain: f32,
@@ -240,7 +240,7 @@ fn sf2_mixer_paths(project: &player::Project) -> HashMap<u16, String> {
     out
 }
 
-pub fn install_sf2_engines(
+pub(crate) fn install_sf2_engines(
     engine: &mut Engine,
     project: &player::Project,
     sf2_override: Option<&Path>,
@@ -303,7 +303,7 @@ pub fn install_sf2_engines(
 
 // ── master FX ─────────────────────────────────────────────────────────
 
-pub fn install_master_fx(engine: &mut Engine, project: &player::Project, disabled: bool) -> usize {
+pub(crate) fn install_master_fx(engine: &mut Engine, project: &player::Project, disabled: bool) -> usize {
     if disabled {
         return 0;
     }
@@ -391,7 +391,7 @@ fn resolve_effect_path(target: &str, share_dir: &Path) -> Option<PathBuf> {
     resolved
 }
 
-pub fn install_shims(
+pub(crate) fn install_shims(
     engine: &mut Engine,
     project: &player::Project,
     share_dir: Option<&Path>,

@@ -200,7 +200,7 @@ const IDLE_HOLD_SECS: f64 = 8.0;
 pub struct InsertSlot {
     pub name: String,
     pub gain: f32,
-    pub effect: ShimEffect,
+    pub(crate) effect: ShimEffect,
 }
 
 pub struct InsertChain {
@@ -315,7 +315,7 @@ impl InsertChain {
 /// Walk `project.chains`, resolve each slot to a native `.synth` role effect
 /// or a VST3 host, and register the resulting `InsertChain` on the engine.
 /// Also installs channel→insert routing from `project.channel_to_insert`.
-pub fn install_chains(engine: &mut Engine, project: &Project, sample_rate: u32) {
+pub(crate) fn install_chains(engine: &mut Engine, project: &Project, sample_rate: u32) {
     if project.chains.is_empty() {
         return;
     }
