@@ -65,29 +65,11 @@ impl Property {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct V2 {
-    pub x: f32,
-    pub y: f32,
-}
-
-impl V2 {
-    pub fn new(x: f32, y: f32) -> Self {
-        Self { x, y }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f32,
     pub y: f32,
-    /// Incoming handle offset, in canvas-normalized units. Used by `CurveType::Bezier`.
-    #[serde(default)]
-    pub h1: V2,
-    /// Outgoing handle offset, in canvas-normalized units. Used by `CurveType::Bezier`.
-    #[serde(default)]
-    pub h2: V2,
-    /// Bend of the segment after this point, in radians per bar, for `CurveType::Bend`.
+    /// Bend of the segment after this point, in radians per bar.
     /// Positive bends toward the top of the canvas (higher pitch). Time only goes forward.
     #[serde(default)]
     pub bend: f32,
@@ -95,44 +77,11 @@ pub struct Point {
 
 impl Point {
     pub fn new(x: f32, y: f32) -> Self {
-        Self {
-            x,
-            y,
-            h1: V2::new(-0.035, 0.0),
-            h2: V2::new(0.035, 0.0),
-            bend: 0.0,
-        }
+        Self { x, y, bend: 0.0 }
     }
 
     pub fn flat(x: f32, y: f32) -> Self {
-        Self {
-            x,
-            y,
-            h1: V2::default(),
-            h2: V2::default(),
-            bend: 0.0,
-        }
-    }
-}
-
-/// How a curve's segments are shaped between its points.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CurveType {
-    /// Classic cubic Bezier with an incoming and an outgoing handle per point.
-    #[default]
-    Bezier,
-    /// Circular-arc segments. Each segment has one bend number in radians per bar.
-    Bend,
-}
-
-impl CurveType {
-    pub const ALL: [CurveType; 2] = [CurveType::Bezier, CurveType::Bend];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            CurveType::Bezier => "bezier",
-            CurveType::Bend => "bend (rad/bar)",
-        }
+        Self { x, y, bend: 0.0 }
     }
 }
 
@@ -147,9 +96,6 @@ pub struct Curve {
     /// Points kept before a bake, so Unbake is non-destructive.
     #[serde(default)]
     pub pre_bake: Option<Vec<Point>>,
-    /// Segment shape model. Defaults to bezier for older project files.
-    #[serde(default)]
-    pub curve_type: CurveType,
 }
 
 impl Curve {
@@ -160,19 +106,15 @@ impl Curve {
             deviated: false,
             baked: false,
             pre_bake: None,
-            curve_type: CurveType::Bezier,
         }
     }
 
-    /// Samples of the curve in normalized coordinates, according to its curve type.
+    /// Samples of the curve in normalized coordinates.
     pub fn polyline(&self, bars: f32, steps_per_seg: usize) -> Vec<(f32, f32)> {
-        match self.curve_type {
-            CurveType::Bezier => polyline(&self.points, steps_per_seg),
-            CurveType::Bend => bend_polyline(&self.points, bars, steps_per_seg),
-        }
+        bend_polyline(&self.points, bars, steps_per_seg)
     }
 
-    /// Curve y (0..1) at normalized x, according to its curve type.
+    /// Curve y (0..1) at normalized x.
     pub fn eval(&self, x: f32, bars: f32) -> f32 {
         eval_polyline(&self.polyline(bars, 24), x)
     }
@@ -554,24 +496,37 @@ pub fn default_cycles() -> Vec<Cycle> {
     Property::ALL.iter().map(|_| Cycle::default()).collect()
 }
 
-fn contour(points: &[(f32, f32)]) -> Curve {
+/// Build a default pitch contour. Each segment gets a bend so the corners
+/// between straight segments turn into a smooth arc.
+fn contour(points: &[(f32, f32)], bars: f32) -> Curve {
+    let n = points.len();
+    let bars = bars.max(1.0);
+    // Direction of each straight chord, in radians, with y positive up.
+    let angles: Vec<f32> = (0..n.saturating_sub(1))
+        .map(|i| {
+            let dx = ((points[i + 1].0 - points[i].0) * bars).max(1e-4);
+            let dy = -(points[i + 1].1 - points[i].1);
+            dy.atan2(dx)
+        })
+        .collect();
+    let turns: Vec<f32> = (0..n)
+        .map(|i| {
+            if i == 0 || i + 1 >= n {
+                0.0
+            } else {
+                angles[i] - angles[i - 1]
+            }
+        })
+        .collect();
     let mut curve = Curve::flat(Property::Pitch);
     curve.deviated = true;
-    curve.points = points.iter().map(|&(x, y)| Point::new(x, y)).collect();
-    let n = curve.points.len();
-    for i in 0..n {
-        let slope = if i + 1 < n {
-            (curve.points[i + 1].y - curve.points[i].y)
-                / (curve.points[i + 1].x - curve.points[i].x).max(0.001)
-        } else if i > 0 {
-            (curve.points[i].y - curve.points[i - 1].y)
-                / (curve.points[i].x - curve.points[i - 1].x).max(0.001)
-        } else {
-            0.0
-        };
-        let h = (slope * 0.0045).clamp(-0.06, 0.06);
-        curve.points[i].h1 = V2::new(-0.035, -h);
-        curve.points[i].h2 = V2::new(0.035, h);
+    curve.points = points.iter().map(|&(x, y)| Point::flat(x, y)).collect();
+    for i in 0..n.saturating_sub(1) {
+        let dx = ((points[i + 1].0 - points[i].0) * bars).max(1e-4);
+        let dy = -(points[i + 1].1 - points[i].1);
+        let len = (dx * dx + dy * dy).sqrt().max(0.1);
+        let turn = (turns[i] + turns[i + 1]) * 0.5;
+        curve.points[i].bend = (turn / len).clamp(-2.0, 2.0);
     }
     curve
 }
@@ -579,37 +534,46 @@ fn contour(points: &[(f32, f32)]) -> Curve {
 impl Default for Project {
     fn default() -> Self {
         let mut curves = default_curves();
-        curves[Property::Pitch.index()] = contour(&[
-            (0.00, 0.62),
-            (0.12, 0.42),
-            (0.22, 0.20),
-            (0.34, 0.36),
-            (0.45, 0.72),
-            (0.56, 0.54),
-            (0.66, 0.58),
-            (0.78, 0.30),
-            (0.90, 0.46),
-            (1.00, 0.40),
-        ]);
+        curves[Property::Pitch.index()] = contour(
+            &[
+                (0.00, 0.62),
+                (0.12, 0.42),
+                (0.22, 0.20),
+                (0.34, 0.36),
+                (0.45, 0.72),
+                (0.56, 0.54),
+                (0.66, 0.58),
+                (0.78, 0.30),
+                (0.90, 0.46),
+                (1.00, 0.40),
+            ],
+            8.0,
+        );
 
         let mut pattern_a = Pattern::new("pattern A", 4.0);
-        pattern_a.curves[Property::Pitch.index()] = contour(&[
-            (0.00, 0.72),
-            (0.25, 0.55),
-            (0.50, 0.35),
-            (0.75, 0.22),
-            (1.00, 0.40),
-        ]);
+        pattern_a.curves[Property::Pitch.index()] = contour(
+            &[
+                (0.00, 0.72),
+                (0.25, 0.55),
+                (0.50, 0.35),
+                (0.75, 0.22),
+                (1.00, 0.40),
+            ],
+            4.0,
+        );
         pattern_a.splits = vec![Split { x: 0.5 }];
 
         let mut pattern_b = Pattern::new("pattern B", 4.0);
-        pattern_b.curves[Property::Pitch.index()] = contour(&[
-            (0.00, 0.30),
-            (0.20, 0.48),
-            (0.45, 0.26),
-            (0.70, 0.60),
-            (1.00, 0.32),
-        ]);
+        pattern_b.curves[Property::Pitch.index()] = contour(
+            &[
+                (0.00, 0.30),
+                (0.20, 0.48),
+                (0.45, 0.26),
+                (0.70, 0.60),
+                (1.00, 0.32),
+            ],
+            4.0,
+        );
 
         Self {
             version: FORMAT_VERSION,
@@ -793,39 +757,6 @@ fn normalize_curves(curves: &mut Vec<Curve>, cycles: &mut Vec<Cycle>) {
     cycles.truncate(PROPERTY_COUNT);
 }
 
-fn cubic_pair(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), t: f32) -> (f32, f32) {
-    let it = 1.0 - t;
-    let a = it * it * it;
-    let b = 3.0 * it * it * t;
-    let c = 3.0 * it * t * t;
-    let d = t * t * t;
-    (
-        a * p0.0 + b * p1.0 + c * p2.0 + d * p3.0,
-        a * p0.1 + b * p1.1 + c * p2.1 + d * p3.1,
-    )
-}
-
-/// Sample the cubic segments of a curve into a density-independent polyline.
-pub fn polyline(points: &[Point], steps_per_seg: usize) -> Vec<(f32, f32)> {
-    let mut out = Vec::new();
-    if points.is_empty() {
-        return out;
-    }
-    out.push((points[0].x, points[0].y));
-    for w in points.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let p0 = (a.x, a.y);
-        let p1 = (a.x + a.h2.x, a.y + a.h2.y);
-        let p2 = (b.x + b.h1.x, b.y + b.h1.y);
-        let p3 = (b.x, b.y);
-        for i in 1..=steps_per_seg {
-            let t = i as f32 / steps_per_seg as f32;
-            out.push(cubic_pair(p0, p1, p2, p3, t));
-        }
-    }
-    out
-}
-
 /// Evaluate a sampled polyline's y at x.
 pub fn eval_polyline(line: &[(f32, f32)], x: f32) -> f32 {
     if line.is_empty() {
@@ -999,7 +930,6 @@ mod tests {
     #[test]
     fn bend_segment_passes_through_endpoints() {
         let mut c = Curve::flat(Property::Pitch);
-        c.curve_type = CurveType::Bend;
         c.points[0].bend = 1.0;
         assert!((c.eval(0.0, 4.0) - 0.5).abs() < 1e-4);
         assert!((c.eval(1.0, 4.0) - 0.5).abs() < 1e-4);
@@ -1033,18 +963,18 @@ mod tests {
     fn bend_curve_json_round_trip() {
         let mut p = Project::default();
         let c = &mut p.curves[Property::Pitch.index()];
-        c.curve_type = CurveType::Bend;
         c.points[1].bend = -1.25;
         let back = Project::from_json(&p.to_json().unwrap()).unwrap();
-        assert_eq!(back.curves[Property::Pitch.index()].curve_type, CurveType::Bend);
         assert!((back.curves[Property::Pitch.index()].points[1].bend + 1.25).abs() < 1e-6);
-        // Projects saved before the field existed load as bezier.
+        // Older files with bezier handle fields still load; bends default to 0.
         let old = r#"{
             "version": 1, "bpm": 120.0, "bars": 4,
-            "curves": [], "regions": [], "events": []
+            "curves": [{"points":[{"x":0.0,"y":0.5,"h1":{"x":-0.035,"y":0.0},"h2":{"x":0.035,"y":0.0}},{"x":1.0,"y":0.5,"h1":{"x":-0.035,"y":0.0},"h2":{"x":0.035,"y":0.0}}],"curve_type":"Bezier"}],
+            "regions": [], "events": []
         }"#;
         let old = Project::from_json(old).unwrap();
-        assert_eq!(old.curves[0].curve_type, CurveType::Bezier);
+        assert_eq!(old.curves.len(), PROPERTY_COUNT);
+        assert_eq!(old.curves[0].points.len(), 2);
         assert_eq!(old.curves[0].points[0].bend, 0.0);
     }
 

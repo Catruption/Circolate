@@ -320,10 +320,6 @@ impl App {
         )
     }
 
-    fn handle_pos(&self, plot: Rect, base: Pos2, h: V2) -> Pos2 {
-        base + Vec2::new(h.x * plot.width(), h.y * plot.height())
-    }
-
     fn curve_polyline(&self, plot: Rect, curve: &Curve) -> Vec<Pos2> {
         let bars = self.scope_bars();
         curve
@@ -1629,7 +1625,6 @@ impl App {
 
         let n = curve.points.len();
         let handle_color = Color32::from_rgb(255, 191, 105);
-        let handle_line = Color32::from_rgba_unmultiplied(255, 191, 105, 120);
         let mut changed = false;
         let mut remove_node: Option<usize> = None;
         for i in 0..n {
@@ -1638,41 +1633,6 @@ impl App {
             let selected = self.selected == Some(i);
             if ppos.x < plot.left() - 16.0 || ppos.x > plot.right() + 16.0 {
                 continue;
-            }
-
-            if curve.curve_type == CurveType::Bezier {
-                let h1 = self.handle_pos(plot, ppos, p.h1);
-                let h2 = self.handle_pos(plot, ppos, p.h2);
-                if i > 0 {
-                    painter.line_segment([ppos, h1], Stroke::new(1.0_f32, handle_line));
-                    let r = Rect::from_center_size(h1, Vec2::splat(14.0));
-                    let resp = ui.interact(r, ui.id().with(("h1", i)), Sense::drag());
-                    if resp.dragged() {
-                        self.selected = Some(i);
-                        let d = resp.drag_delta();
-                        curve.points[i].h1.x =
-                            (curve.points[i].h1.x + d.x / plot.width() * span).clamp(-0.5, 0.0);
-                        curve.points[i].h1.y =
-                            (curve.points[i].h1.y + d.y / plot.height()).clamp(-0.5, 0.5);
-                        changed = true;
-                    }
-                    painter.circle_filled(h1, 4.5, handle_color);
-                }
-                if i + 1 < n {
-                    painter.line_segment([ppos, h2], Stroke::new(1.0_f32, handle_line));
-                    let r = Rect::from_center_size(h2, Vec2::splat(14.0));
-                    let resp = ui.interact(r, ui.id().with(("h2", i)), Sense::drag());
-                    if resp.dragged() {
-                        self.selected = Some(i);
-                        let d = resp.drag_delta();
-                        curve.points[i].h2.x =
-                            (curve.points[i].h2.x + d.x / plot.width() * span).clamp(0.0, 0.5);
-                        curve.points[i].h2.y =
-                            (curve.points[i].h2.y + d.y / plot.height()).clamp(-0.5, 0.5);
-                        changed = true;
-                    }
-                    painter.circle_filled(h2, 4.5, handle_color);
-                }
             }
 
             let pr = Rect::from_center_size(ppos, Vec2::splat(18.0));
@@ -1724,68 +1684,67 @@ impl App {
             painter.circle_stroke(ppos, 6.5, Stroke::new(1.5_f32, Color32::from_rgb(20, 28, 34)));
         }
 
-        // Bend model: one grip per segment at the arc's middle; drag it up/down to set
-        // the bend in radians per bar. No end handles, time only goes forward.
-        if curve.curve_type == CurveType::Bend {
-            for i in 0..n.saturating_sub(1) {
-                let a = curve.points[i];
-                let b = curve.points[i + 1];
-                let limit = bend_limit(&a, &b, bars);
-                let k = a.bend.clamp(-limit, limit);
-                let (mx, my) = bend_point(&a, &b, bars, k, 0.5);
-                let mpos = self.norm_to_pos(plot, mx, my);
-                if mpos.x < plot.left() - 16.0 || mpos.x > plot.right() + 16.0 {
-                    continue;
-                }
-                let seg_selected = self.selected == Some(i);
-                let r = Rect::from_center_size(mpos, Vec2::splat(16.0));
-                let resp = ui.interact(r, ui.id().with(("bend", i)), Sense::click_and_drag());
-                if resp.dragged() && limit > 1e-4 {
-                    self.selected = Some(i);
-                    let d = resp.drag_delta();
-                    let chord = 2.0 / limit;
-                    let d_up = -d.y / plot.height();
-                    let new_k = (k + 8.0 * d_up / (chord * chord)).clamp(-limit, limit);
-                    curve.points[i].bend = new_k;
-                    changed = true;
-                }
-                if resp.clicked() {
-                    self.selected = Some(i);
-                }
-                if resp.secondary_clicked() {
-                    curve.points[i].bend = 0.0;
-                    self.status = format!(
-                        "Straightened {} segment {} -> {}.",
-                        active.name(),
-                        i + 1,
-                        i + 2
-                    );
-                    changed = true;
-                }
-                let color = if seg_selected || resp.hovered() {
-                    Color32::from_rgb(255, 235, 190)
-                } else {
-                    handle_color
-                };
-                painter.add(egui::Shape::convex_polygon(
-                    vec![
-                        Pos2::new(mpos.x, mpos.y - 6.0),
-                        Pos2::new(mpos.x + 6.0, mpos.y),
-                        Pos2::new(mpos.x, mpos.y + 6.0),
-                        Pos2::new(mpos.x - 6.0, mpos.y),
-                    ],
+        // One grip per segment at the arc's middle; drag it up/down to set the
+        // bend in radians per bar. No end handles, time only goes forward.
+        for i in 0..n.saturating_sub(1) {
+            let a = curve.points[i];
+            let b = curve.points[i + 1];
+            let limit = bend_limit(&a, &b, bars);
+            let k = a.bend.clamp(-limit, limit);
+            let (mx, my) = bend_point(&a, &b, bars, k, 0.5);
+            let mpos = self.norm_to_pos(plot, mx, my);
+            if mpos.x < plot.left() - 16.0 || mpos.x > plot.right() + 16.0 {
+                continue;
+            }
+            let seg_selected = self.selected == Some(i);
+            let r = Rect::from_center_size(mpos, Vec2::splat(16.0));
+            let resp = ui.interact(r, ui.id().with(("bend", i)), Sense::click_and_drag());
+            if resp.dragged_by(egui::PointerButton::Primary) && limit > 1e-4 {
+                self.selected = Some(i);
+                let d = resp.drag_delta();
+                let chord = 2.0 / limit;
+                let d_up = -d.y / plot.height();
+                let new_k = (k + 8.0 * d_up / (chord * chord)).clamp(-limit, limit);
+                curve.points[i].bend = new_k;
+                changed = true;
+            }
+            if resp.clicked() {
+                self.selected = Some(i);
+            }
+            // Middle click on the grip straightens the segment.
+            if resp.clicked_by(egui::PointerButton::Middle) {
+                curve.points[i].bend = 0.0;
+                self.status = format!(
+                    "Straightened {} segment {} -> {}.",
+                    active.name(),
+                    i + 1,
+                    i + 2
+                );
+                changed = true;
+            }
+            let color = if seg_selected || resp.hovered() {
+                Color32::from_rgb(255, 235, 190)
+            } else {
+                handle_color
+            };
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(mpos.x, mpos.y - 6.0),
+                    Pos2::new(mpos.x + 6.0, mpos.y),
+                    Pos2::new(mpos.x, mpos.y + 6.0),
+                    Pos2::new(mpos.x - 6.0, mpos.y),
+                ],
+                color,
+                Stroke::new(1.5_f32, Color32::from_rgb(20, 28, 34)),
+            ));
+            if seg_selected || resp.hovered() {
+                painter.text(
+                    mpos + Vec2::new(10.0, -10.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("{:+.2} rad/bar", curve.points[i].bend),
+                    egui::FontId::monospace(11.0),
                     color,
-                    Stroke::new(1.5_f32, Color32::from_rgb(20, 28, 34)),
-                ));
-                if seg_selected || resp.hovered() {
-                    painter.text(
-                        mpos + Vec2::new(10.0, -10.0),
-                        egui::Align2::LEFT_BOTTOM,
-                        format!("{:+.2} rad/bar", curve.points[i].bend),
-                        egui::FontId::monospace(11.0),
-                        color,
-                    );
-                }
+                );
             }
         }
 
@@ -1892,6 +1851,13 @@ impl App {
                 }
             }
         }
+        if self.mode == Mode::Shape && resp.clicked_by(egui::PointerButton::Middle) {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if pos.y >= plot.top() + 12.0 {
+                    self.straighten_at(plot, pos);
+                }
+            }
+        }
         if resp.double_clicked() {
             if self.mode == Mode::Shape {
                 if let Some(pos) = resp.interact_pointer_pos() {
@@ -1930,26 +1896,23 @@ impl App {
         self.status = format!("Added split at bar {:.2}.", x * bars + 1.0);
     }
 
-    /// Right click on a curve: straighten a bent segment, or add a node on a
-    /// straight segment at the pointer. Nodes are added/removed on straight segments only,
-    /// so a stray click cannot change a curve that is already shaped.
-    fn right_click_curve(&mut self, plot: Rect, pos: Pos2) {
-        let prop = self.active_property;
-        let bars = self.scope_bars();
-        let mut curve = self.active_curves()[prop.index()].clone();
+    /// Index of the curve segment nearest to screen `pos`, if within `max_px`.
+    fn nearest_segment(
+        &self,
+        plot: Rect,
+        curve: &Curve,
+        bars: f32,
+        pos: Pos2,
+        max_px: f32,
+    ) -> Option<usize> {
         let n = curve.points.len();
         if n < 2 {
-            return;
+            return None;
         }
-        // Only edit when the pointer is near the curve itself.
-        let mut best = 9.0f32;
-        let mut best_seg: Option<usize> = None;
+        let mut best = max_px;
+        let mut best_seg = None;
         for i in 0..n - 1 {
-            let (a, b) = (curve.points[i], curve.points[i + 1]);
-            let samples = match curve.curve_type {
-                CurveType::Bezier => polyline(&[a, b], 28),
-                CurveType::Bend => bend_polyline(&[a, b], bars, 28),
-            };
+            let samples = bend_polyline(&[curve.points[i], curve.points[i + 1]], bars, 28);
             for w in samples.windows(2) {
                 let p0 = self.norm_to_pos(plot, w[0].0, w[0].1);
                 let p1 = self.norm_to_pos(plot, w[1].0, w[1].1);
@@ -1960,34 +1923,21 @@ impl App {
                 }
             }
         }
-        let Some(i) = best_seg else { return };
-        let (a, b) = (curve.points[i], curve.points[i + 1]);
-        let bent = match curve.curve_type {
-            CurveType::Bend => effective_bend(&a, &b, bars).abs() > 0.005,
-            CurveType::Bezier => a.h2 != V2::default() || b.h1 != V2::default(),
-        };
-        if bent {
-            match curve.curve_type {
-                CurveType::Bend => curve.points[i].bend = 0.0,
-                CurveType::Bezier => {
-                    curve.points[i].h2 = V2::default();
-                    curve.points[i + 1].h1 = V2::default();
-                }
-            }
-            curve.touch();
-            self.active_curves_mut()[prop.index()] = curve;
-            self.status = format!(
-                "Straightened {} segment {} -> {}.",
-                prop.name(),
-                i + 1,
-                i + 2
-            );
+        best_seg
+    }
+
+    /// Right click on a curve: add a node at the pointer time on the curve.
+    /// The new node keeps the segment's bend, so the curve's shape stays the same.
+    fn right_click_curve(&mut self, plot: Rect, pos: Pos2) {
+        let prop = self.active_property;
+        let bars = self.scope_bars();
+        let mut curve = self.active_curves()[prop.index()].clone();
+        let Some(i) = self.nearest_segment(plot, &curve, bars, pos, 9.0) else {
             return;
-        }
-        // Straight segment: place a new node near the click, between the two ends.
-        let x0 = a.x;
-        let x1 = b.x;
-        if x1 - x0 < 1e-5 {
+        };
+        let a = curve.points[i];
+        let b = curve.points[i + 1];
+        if b.x - a.x < 1e-5 {
             return;
         }
         let mut x = self.x_to_norm(plot, pos.x);
@@ -1995,13 +1945,14 @@ impl App {
             let step = 1.0 / (bars * 4.0);
             x = (x / step).round() * step;
         }
-        let x = if x <= x0 || x >= x1 {
-            (x0 + x1) * 0.5
+        let x = if x <= a.x || x >= b.x {
+            (a.x + b.x) * 0.5
         } else {
             x
         };
-        let y = self.y_to_norm(plot, pos.y);
-        curve.points.push(Point::flat(x, y));
+        let y = curve.eval(x, bars);
+        let bend = a.bend;
+        curve.points.push(Point { x, y, bend });
         curve.sort();
         curve.touch();
         let sel = curve
@@ -2024,6 +1975,29 @@ impl App {
         );
     }
 
+    /// Middle click on a curve: straighten the nearest segment (bend = 0).
+    fn straighten_at(&mut self, plot: Rect, pos: Pos2) {
+        let prop = self.active_property;
+        let bars = self.scope_bars();
+        let mut curve = self.active_curves()[prop.index()].clone();
+        let Some(i) = self.nearest_segment(plot, &curve, bars, pos, 9.0) else {
+            return;
+        };
+        if effective_bend(&curve.points[i], &curve.points[i + 1], bars).abs() < 0.005 {
+            self.status = "That segment is already straight.".to_owned();
+            return;
+        }
+        curve.points[i].bend = 0.0;
+        curve.touch();
+        self.active_curves_mut()[prop.index()] = curve;
+        self.status = format!(
+            "Straightened {} segment {} -> {}.",
+            prop.name(),
+            i + 1,
+            i + 2
+        );
+    }
+
     // ── inspector ──────────────────────────────────────────────────────
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
@@ -2031,7 +2005,7 @@ impl App {
         ui.label(if self.mode == Mode::Listen {
             "Listen: playback and inspection. Transport, ruler, playhead and audio are shared with Shape."
         } else {
-"Shape: left-drag nodes; right-click a curve to straighten it, right-click again to add a node, right-click a node to remove it. One active property at a time; defaults stay hidden until changed."
+"Shape: left-drag nodes; right-click a curve to add a node, right-click a node to remove it, middle-click a curve to straighten it, right-drag a node off it for a split. One active property at a time; defaults stay hidden until changed."
         });
         ui.separator();
 
@@ -2280,57 +2254,43 @@ impl App {
             }
         }
 
-        // Curve type: bezier handles or one bend number per segment (rad/bar).
+        // Bend number for the selected point's outgoing segment (rad/bar).
         let prop = self.active_property;
-        let curve_type = self.active_curves()[prop.index()].curve_type;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Curve type");
-            for t in CurveType::ALL {
-                if ui.selectable_label(curve_type == t, t.name()).clicked() && curve_type != t {
-                    let curve = &mut self.active_curves_mut()[prop.index()];
-                    curve.curve_type = t;
-                    curve.touch();
-                    self.status = format!("{} curve: {}.", prop.name(), t.name());
-                }
-            }
-        });
-        if curve_type == CurveType::Bend {
-            if let Some(i) = self.selected {
-                let bars = self.scope_bars();
-                let pts = self.active_curves()[prop.index()].points.clone();
-                if i + 1 < pts.len() {
-                    let a = pts[i];
-                    let b = pts[i + 1];
-                    let limit = bend_limit(&a, &b, bars);
-                    let mut k = a.bend.clamp(-limit, limit);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("Bend point {} -> {} (rad/bar)", i + 1, i + 2));
-                        if ui
-                            .add(egui::DragValue::new(&mut k).speed(0.01).max_decimals(2))
-                            .changed()
-                        {
-                            let curve = &mut self.active_curves_mut()[prop.index()];
-                            curve.points[i].bend = k.clamp(-limit, limit);
-                            curve.touch();
-                        }
-                        if ui.button("Flip sign").clicked() {
-                            let curve = &mut self.active_curves_mut()[prop.index()];
-                            curve.points[i].bend = -curve.points[i].bend;
-                            curve.touch();
-                        }
-                    });
-                    ui.small(format!(
-                        "limit ±{:.2} rad/bar (semicircle); positive bends up",
-                        limit
-                    ));
-                } else {
-                    ui.small(
-                        "Bend lives on the segment after a point; select a point that has a next point.",
-                    );
-                }
+        if let Some(i) = self.selected {
+            let bars = self.scope_bars();
+            let pts = self.active_curves()[prop.index()].points.clone();
+            if i + 1 < pts.len() {
+                let a = pts[i];
+                let b = pts[i + 1];
+                let limit = bend_limit(&a, &b, bars);
+                let mut k = a.bend.clamp(-limit, limit);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Bend point {} -> {} (rad/bar)", i + 1, i + 2));
+                    if ui
+                        .add(egui::DragValue::new(&mut k).speed(0.01).max_decimals(2))
+                        .changed()
+                    {
+                        let curve = &mut self.active_curves_mut()[prop.index()];
+                        curve.points[i].bend = k.clamp(-limit, limit);
+                        curve.touch();
+                    }
+                    if ui.button("Flip sign").clicked() {
+                        let curve = &mut self.active_curves_mut()[prop.index()];
+                        curve.points[i].bend = -curve.points[i].bend;
+                        curve.touch();
+                    }
+                });
+                ui.small(format!(
+                    "limit ±{:.2} rad/bar (semicircle); positive bends up",
+                    limit
+                ));
             } else {
-                ui.small("Select a point or a diamond grip on the curve to edit its bend number.");
+                ui.small(
+                    "Bend lives on the segment after a point; select a point that has a next point.",
+                );
             }
+        } else {
+            ui.small("Select a point or a diamond grip on the curve to edit its bend number.");
         }
         ui.horizontal_wrapped(|ui| {
             if self.active_property == Property::Pitch {
