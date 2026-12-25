@@ -358,8 +358,12 @@ impl Split {
     }
 }
 
+/// Name of the default instrument. It is drawn as a solid white line,
+/// so dashed white always means silence.
+pub const DEFAULT_INSTRUMENT: &str = "default";
+
 fn default_split_instrument() -> String {
-    "piano".to_owned()
+    DEFAULT_INSTRUMENT.to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -558,7 +562,7 @@ impl Default for Project {
             4.0,
         );
         pattern_a.splits = vec![
-            Split { x: 0.0, instrument: "piano".to_owned(), retrigger: true },
+            Split { x: 0.0, instrument: DEFAULT_INSTRUMENT.to_owned(), retrigger: true },
             Split { x: 0.5, instrument: "pluck".to_owned(), retrigger: true },
         ];
 
@@ -598,8 +602,8 @@ impl Default for Project {
             ],
             patterns: vec![pattern_a, pattern_b],
             splits: vec![
-                Split { x: 0.0, instrument: "piano".to_owned(), retrigger: true },
-                Split { x: 0.25, instrument: "piano".to_owned(), retrigger: true },
+                Split { x: 0.0, instrument: DEFAULT_INSTRUMENT.to_owned(), retrigger: true },
+                Split { x: 0.25, instrument: DEFAULT_INSTRUMENT.to_owned(), retrigger: true },
                 Split { x: 0.5, instrument: String::new(), retrigger: false },
                 Split { x: 0.625, instrument: "pluck".to_owned(), retrigger: true },
             ],
@@ -1003,16 +1007,16 @@ mod tests {
         let old = Project::from_json(&v.to_string()).unwrap();
         assert_eq!(old.splits.len(), 2);
         assert_eq!(old.splits[0].x, 0.0);
-        assert_eq!(old.splits[0].instrument, "piano");
+        assert_eq!(old.splits[0].instrument, DEFAULT_INSTRUMENT);
         assert_eq!(old.splits[1].x, 0.5);
-        assert_eq!(old.splits[1].instrument, "piano");
+        assert_eq!(old.splits[1].instrument, DEFAULT_INSTRUMENT);
         assert!(old.splits[1].retrigger);
         // Start split is inserted when the file has none at 0.
         v["splits"] = serde_json::json!([{"x": 0.5, "instrument": "", "retrigger": false}]);
         let mut p = Project::from_json(&v.to_string()).unwrap();
         assert_eq!(p.splits.len(), 2);
         assert_eq!(p.splits[0].x, 0.0);
-        assert_eq!(p.splits[0].instrument, "piano");
+        assert_eq!(p.splits[0].instrument, DEFAULT_INSTRUMENT);
         assert!(p.splits[0].retrigger);
         assert_eq!(p.splits[1].x, 0.5);
         assert!(p.splits[1].is_silence());

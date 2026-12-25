@@ -2075,7 +2075,7 @@ impl App {
             return;
         }
         let splits = self.active_splits_mut();
-        splits.push(Split { x, instrument: "piano".to_owned(), retrigger: true });
+        splits.push(Split { x, instrument: DEFAULT_INSTRUMENT.to_owned(), retrigger: true });
         splits.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
         self.selected_split = splits.iter().position(|s| (s.x - x).abs() < 1e-6);
         self.status = format!("Added split at bar {:.2}.", x * bars + 1.0);
@@ -3047,7 +3047,9 @@ fn instrument_color(name: &str) -> Color32 {
         [255, 150, 100],
     ];
     let trimmed = name.trim();
-    if trimmed.is_empty() {
+    // White is for the default instrument and for silence, so a solid white
+    // line is the default instrument and a dashed white line is silence.
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(DEFAULT_INSTRUMENT) {
         return Color32::from_rgb(240, 243, 246);
     }
     let mut h: u32 = 2166136261;
