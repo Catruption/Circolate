@@ -1640,23 +1640,52 @@ impl App {
                     },
                 ),
             );
-            let label = if s.is_silence() {
+            // Slice name above the slice. Each letter is placed separately and
+            // offset upward from the curve below it, so the name follows the curve.
+            let next_x = splits
+                .get(i + 1)
+                .map(|n| self.norm_to_pos(plot, n.x, 0.0).x)
+                .unwrap_or(plot.right());
+            let left = x.max(plot.left());
+            let right = next_x.min(plot.right());
+            let name = if s.is_silence() {
                 "silence".to_owned()
             } else {
                 s.instrument.clone()
             };
-            let label = if i == 0 {
-                format!("{label}  bar {:.2}", s.x * bars + 1.0)
-            } else {
-                label
-            };
-            painter.text(
-                Pos2::new(x + 9.0, marker_top - 5.0),
-                egui::Align2::LEFT_TOP,
-                label,
-                egui::FontId::proportional(10.0),
-                lerp_color(slice_color, white, 0.35),
-            );
+            let font = egui::FontId::proportional(11.0);
+            let label_color = lerp_color(slice_color, white, 0.3);
+            let char_w: Vec<f32> = name
+                .chars()
+                .map(|ch| {
+                    ui.fonts(|f| {
+                        f.layout_no_wrap(ch.to_string(), font.clone(), label_color)
+                            .size()
+                            .x
+                    })
+                })
+                .collect();
+            let gap = 0.7_f32;
+            let total: f32 = char_w.iter().sum::<f32>()
+                + gap * name.chars().count().saturating_sub(1) as f32;
+            if total + 10.0 <= right - left || selected {
+                let mut cx = (left + right) * 0.5 - total * 0.5;
+                for (ch, w) in name.chars().zip(char_w) {
+                    let norm_x = ((cx + w * 0.5 - plot.left()) / plot.width()).clamp(0.0, 1.0);
+                    let curve_y = self
+                        .norm_to_pos(plot, norm_x, curve.eval(norm_x, bars).clamp(0.0, 1.0))
+                        .y;
+                    let y = (curve_y - 6.0).clamp(plot.top() + 11.0, plot.bottom() - 2.0);
+                    painter.text(
+                        Pos2::new(cx + w * 0.5, y),
+                        egui::Align2::CENTER_BOTTOM,
+                        ch.to_string(),
+                        font.clone(),
+                        label_color,
+                    );
+                    cx += w + gap;
+                }
+            }
         }
         if let Some(i) = remove {
             let splits = self.active_splits_mut();
