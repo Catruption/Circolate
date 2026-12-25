@@ -7,12 +7,6 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    Listen,
-    Shape,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     Shape,
     Pattern(usize),
@@ -30,7 +24,6 @@ enum InstanceAction {
 
 pub struct App {
     project: Project,
-    mode: Mode,
     scope: Scope,
     active_property: Property,
     selected: Option<usize>,
@@ -69,7 +62,6 @@ impl App {
         let last_snapshot = project.clone();
         let mut app = Self {
             project,
-            mode: Mode::Shape,
             scope: Scope::Shape,
             active_property: Property::Pitch,
             selected: Some(2),
@@ -79,7 +71,7 @@ impl App {
             playhead_t: 0.0,
             last_tick: Instant::now(),
             snap: true,
-            status: "Drag points/handles. Double-click adds a point. Wheel zooms, Shift+wheel pans, F frames the selection, Ctrl+Z undoes. Load audio for waveform + detected tempo. Save/load the project as JSON.".to_owned(),
+            status: "Left-drag nodes, curve, or split handles. Double-click curve adds a node. Right-click a node removes it, right-click a curve straightens it. Middle-click adds/removes splits; wheel between splits pushes a wall; Ctrl+wheel zooms. F frames, Ctrl+Z undoes.".to_owned(),
             show_waveform: true,
             audio_path: String::new(),
             project_path: "shape-project.json".to_owned(),
@@ -514,7 +506,6 @@ impl App {
             Ok(text) => match Project::from_json(&text) {
                 Ok(project) => {
                     self.project = project;
-                    self.mode = Mode::Shape;
                     self.scope = Scope::Shape;
                     self.active_property = Property::Pitch;
                     self.selected = None;
@@ -569,9 +560,6 @@ impl App {
     }
 
     fn delete_selected_point(&mut self) {
-        if self.mode != Mode::Shape {
-            return;
-        }
         let Some(i) = self.selected else { return };
         let prop = self.active_property;
         let mut curve = self.active_curves()[prop.index()].clone();
@@ -1040,7 +1028,7 @@ impl App {
             );
         }
 
-        let editing = self.mode == Mode::Shape;
+        let editing = true;
         let mut drag_to: Option<(usize, f32)> = None;
         let mut clicked: Option<usize> = None;
         let mut menu_action: Option<(usize, InstanceAction)> = None;
@@ -1233,7 +1221,7 @@ impl App {
             Pos2::new(plot.left() - 40.0, row_top - 18.0),
             Pos2::new(plot.right() + 4.0, plot.top() - 24.0),
         ));
-        let editing = self.mode == Mode::Shape;
+        let editing = true;
         painter.text(
             Pos2::new(plot.left(), row_top - 16.0),
             egui::Align2::LEFT_TOP,
@@ -1307,7 +1295,7 @@ impl App {
             Pos2::new(plot.right(), plot.top() - 4.0),
         );
         let painter = ui.painter_at(strip);
-        let editing = self.mode == Mode::Shape;
+        let editing = true;
         if self.project.sections.is_empty() {
             painter.text(
                 Pos2::new(plot.left() + 4.0, strip.top() + 4.0),
@@ -1412,7 +1400,7 @@ impl App {
             Pos2::new(strip.left() - 4.0, strip.top() - 18.0),
             Pos2::new(strip.right() + 4.0, strip.bottom() + 4.0),
         ));
-        let editing = self.mode == Mode::Shape;
+        let editing = true;
         painter.text(
             Pos2::new(strip.left(), strip.top() - 16.0),
             egui::Align2::LEFT_TOP,
@@ -1508,7 +1496,7 @@ impl App {
         let painter = ui.painter_at(plot.expand(2.0));
         let splits = self.active_splits().clone();
         let bars = self.scope_bars();
-        let editing = self.mode == Mode::Shape;
+        let editing = true;
         let split_color = Color32::from_rgb(255, 96, 96);
         let mut remove: Option<usize> = None;
         for (i, s) in splits.iter().enumerate() {
@@ -1590,7 +1578,6 @@ impl App {
         let bpm = self.project.bpm;
         let span = self.view_span();
         let active = self.active_property;
-        let listen = self.mode == Mode::Listen;
         let painter = ui.painter_at(plot.expand(10.0));
 
         let curves_snapshot: Vec<Curve> = Property::ALL
@@ -1602,13 +1589,9 @@ impl App {
             .map(|&p| self.active_cycles()[p.index()].clone())
             .collect();
 
-        // Ghosts: non-active changed properties (or every changed property in Listen mode).
+        // Ghosts: non-active changed properties.
         for prop in Property::ALL {
-            let show = if listen {
-                curves_snapshot[prop.index()].deviated
-            } else {
-                prop != active && curves_snapshot[prop.index()].deviated
-            };
+            let show = prop != active && curves_snapshot[prop.index()].deviated;
             if !show {
                 continue;
             }
@@ -1620,10 +1603,6 @@ impl App {
                 let samples = self.curve_polyline(plot, &curves_snapshot[prop.index()]);
                 draw_property_shape(&painter, plot, prop, &samples, 0.35);
             }
-        }
-
-        if listen {
-            return;
         }
 
         let idx = active.index();
@@ -1865,7 +1844,7 @@ impl App {
             if scroll.y.abs() > 0.01 {
                 if shift {
                     self.pan_by(-scroll.y / plot.width() * self.view_span());
-                } else if ctrl || self.mode != Mode::Shape {
+                } else if ctrl {
                     if let Some(pos) = pointer {
                         let focus = self.x_to_norm(plot, pos.x);
                         let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
@@ -1883,7 +1862,7 @@ impl App {
 
         let resp = ui.interact(plot, ui.id().with("canvas"), Sense::click_and_drag());
         // Right click on a curve straightens that segment.
-        if self.mode == Mode::Shape && resp.secondary_clicked() {
+        if resp.secondary_clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if pos.y >= plot.top() + 12.0 {
                     self.straighten_at(plot, pos);
@@ -1891,7 +1870,7 @@ impl App {
             }
         }
         // Middle click adds a split (splits themselves remove on middle click in draw_splits).
-        if self.mode == Mode::Shape && resp.clicked_by(egui::PointerButton::Middle) {
+        if resp.clicked_by(egui::PointerButton::Middle) {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if pos.y >= plot.top() + 12.0 {
                     self.add_split_at(plot, pos);
@@ -1900,58 +1879,52 @@ impl App {
         }
         // Left-drag on the curve body bends the segment under the press point.
         // Nodes, grips and split handles take their own drags first.
-        if self.mode == Mode::Shape {
-            if resp.drag_started_by(egui::PointerButton::Primary) {
-                self.curve_drag = ui
-                    .input(|i| i.pointer.press_origin())
-                    .and_then(|origin| {
-                        let prop = self.active_property;
-                        let bars = self.scope_bars();
-                        let curve = self.active_curves()[prop.index()].clone();
-                        self.nearest_segment(plot, &curve, bars, origin, 9.0)
-                    });
-                if let Some(i) = self.curve_drag {
-                    self.selected = Some(i);
-                }
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            self.curve_drag = ui.input(|i| i.pointer.press_origin()).and_then(|origin| {
+                let prop = self.active_property;
+                let bars = self.scope_bars();
+                let curve = self.active_curves()[prop.index()].clone();
+                self.nearest_segment(plot, &curve, bars, origin, 9.0)
+            });
+            if let Some(i) = self.curve_drag {
+                self.selected = Some(i);
             }
-            if resp.dragged_by(egui::PointerButton::Primary) {
-                if let Some(i) = self.curve_drag {
-                    let d = resp.drag_delta();
-                    let prop = self.active_property;
-                    let bars = self.scope_bars();
-                    let mut curve = self.active_curves()[prop.index()].clone();
-                    if i + 1 < curve.points.len() {
-                        let a = curve.points[i];
-                        let b = curve.points[i + 1];
-                        let limit = bend_limit(&a, &b, bars);
-                        if limit > 1e-4 {
-                            let chord = 2.0 / limit;
-                            let k = a.bend.clamp(-limit, limit);
-                            let d_up = -d.y / plot.height();
-                            let new_k = (k + 8.0 * d_up / (chord * chord)).clamp(-limit, limit);
-                            curve.points[i].bend = new_k;
-                            curve.touch();
-                            self.active_curves_mut()[prop.index()] = curve;
-                            self.status = format!(
-                                "{} segment {} -> {}: {:+.2} rad/bar.",
-                                prop.name(),
-                                i + 1,
-                                i + 2,
-                                new_k
-                            );
-                        }
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            if let Some(i) = self.curve_drag {
+                let d = resp.drag_delta();
+                let prop = self.active_property;
+                let bars = self.scope_bars();
+                let mut curve = self.active_curves()[prop.index()].clone();
+                if i + 1 < curve.points.len() {
+                    let a = curve.points[i];
+                    let b = curve.points[i + 1];
+                    let limit = bend_limit(&a, &b, bars);
+                    if limit > 1e-4 {
+                        let chord = 2.0 / limit;
+                        let k = a.bend.clamp(-limit, limit);
+                        let d_up = -d.y / plot.height();
+                        let new_k = (k + 8.0 * d_up / (chord * chord)).clamp(-limit, limit);
+                        curve.points[i].bend = new_k;
+                        curve.touch();
+                        self.active_curves_mut()[prop.index()] = curve;
+                        self.status = format!(
+                            "{} segment {} -> {}: {:+.2} rad/bar.",
+                            prop.name(),
+                            i + 1,
+                            i + 2,
+                            new_k
+                        );
                     }
                 }
             }
-            if resp.drag_stopped_by(egui::PointerButton::Primary) {
-                self.curve_drag = None;
-            }
+        }
+        if resp.drag_stopped_by(egui::PointerButton::Primary) {
+            self.curve_drag = None;
         }
         if resp.double_clicked() {
-            if self.mode == Mode::Shape {
-                if let Some(pos) = resp.interact_pointer_pos() {
-                    self.add_point_at(plot, pos);
-                }
+            if let Some(pos) = resp.interact_pointer_pos() {
+                self.add_point_at(plot, pos);
             }
         } else if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
@@ -2115,11 +2088,7 @@ impl App {
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
         ui.heading("Inspector");
-        ui.label(if self.mode == Mode::Listen {
-            "Listen: playback and inspection. Transport, ruler, playhead and audio are shared with Shape."
-        } else {
-"Shape: left-drag nodes, curve (bend), or split handles; double-click curve to add a node. Right-click node removes it, right-click curve straightens it. Middle-click adds/removes a split; wheel between splits pushes the wall of that slice (Ctrl+wheel zooms). One active property at a time; defaults stay hidden until changed."
-        });
+        ui.label("Left-drag nodes, curve (bend), or split handles; double-click curve adds a node. Right-click node removes it, right-click curve straightens it. Middle-click adds/removes a split; wheel between splits pushes the wall of that slice (Ctrl+wheel zooms). One active property at a time; defaults stay hidden until changed.");
         ui.separator();
 
         // Project save / load.
@@ -2263,9 +2232,7 @@ impl App {
             ));
         });
 
-        if self.mode == Mode::Shape {
-            self.inspector_shape(ui);
-        }
+        self.inspector_shape(ui);
 
         ui.separator();
         ui.small("Notes: instruments get lanes/regions; song-wide things belong on the measure event strip. Halotext import/export is still a next step.");
@@ -3035,8 +3002,7 @@ impl eframe::App for App {
             }
             if ctx.input(|i| {
                 i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)
-            }) && self.mode == Mode::Shape
-            {
+            }) {
                 self.delete_selected_point();
             }
         }
@@ -3057,7 +3023,7 @@ impl eframe::App for App {
             if redo {
                 self.redo();
             }
-            if frame && self.mode == Mode::Shape {
+            if frame {
                 self.frame_selection();
             }
             if fit {
@@ -3068,25 +3034,6 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("Circolate Shape Editor");
-                ui.separator();
-                if ui
-                    .selectable_label(self.mode == Mode::Listen, "Listen")
-                    .clicked()
-                {
-                    self.mode = Mode::Listen;
-                    if !matches!(self.scope, Scope::Shape) {
-                        self.scope = Scope::Shape;
-                        self.fit_view();
-                    }
-                    self.selected = None;
-                    self.selected_section = None;
-                }
-                if ui
-                    .selectable_label(self.mode == Mode::Shape, "Shape")
-                    .clicked()
-                {
-                    self.mode = Mode::Shape;
-                }
                 ui.separator();
                 ui.label(format!("scope: {}", self.scope_label()));
                 ui.separator();
