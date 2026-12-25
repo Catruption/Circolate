@@ -59,8 +59,8 @@ pub struct App {
     pending_undo: Option<Project>,
     /// True while a text field has keyboard focus.
     text_focus: bool,
-    /// Node time (normalized x) while right-dragging a node to create a split.
-    split_drag: Option<f32>,
+    /// Segment index while left-dragging the curve body to bend it.
+    curve_drag: Option<usize>,
 }
 
 impl App {
@@ -94,7 +94,7 @@ impl App {
             last_snapshot,
             pending_undo: None,
             text_focus: false,
-            split_drag: None,
+            curve_drag: None,
         };
         if let Some(e) = &app.audio.error {
             app.status = format!("{} (audio output unavailable: {e})", app.status);
@@ -527,7 +527,7 @@ impl App {
                     self.undo_stack.clear();
                     self.redo_stack.clear();
                     self.pending_undo = None;
-                    self.split_drag = None;
+                    self.curve_drag = None;
                     self.last_snapshot = self.project.clone();
                     self.status = format!("Loaded project from {path}");
                 }
@@ -1504,43 +1504,81 @@ impl App {
 
     // ── drawing: splits ────────────────────────────────────────────────
 
-    fn draw_splits(&self, ui: &mut egui::Ui, plot: Rect) {
+    fn draw_splits(&mut self, ui: &mut egui::Ui, plot: Rect) {
         let painter = ui.painter_at(plot.expand(2.0));
         let splits = self.active_splits().clone();
         let bars = self.scope_bars();
+        let editing = self.mode == Mode::Shape;
         let split_color = Color32::from_rgb(255, 96, 96);
+        let mut remove: Option<usize> = None;
         for (i, s) in splits.iter().enumerate() {
             let x = self.norm_to_pos(plot, s.x, 0.0).x;
-            if x < plot.left() - 4.0 || x > plot.right() + 4.0 {
+            if x < plot.left() - 8.0 || x > plot.right() + 8.0 {
                 continue;
             }
+            // Grab strip: left-drag moves the split, middle click removes it.
+            let strip = Rect::from_min_max(
+                Pos2::new(x - 6.0, plot.top()),
+                Pos2::new(x + 6.0, plot.bottom()),
+            );
+            let sense = if editing {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            };
+            let resp = ui.interact(strip, ui.id().with(("split", i)), sense);
+            if editing && resp.dragged_by(egui::PointerButton::Primary) {
+                let d = resp.drag_delta();
+                let lo = if i > 0 { splits[i - 1].x } else { 0.0 };
+                let hi = if i + 1 < splits.len() {
+                    splits[i + 1].x
+                } else {
+                    1.0
+                };
+                let mut nx =
+                    (s.x + d.x / plot.width() * self.view_span()).clamp(lo + 1e-4, hi - 1e-4);
+                if self.snap {
+                    let step = 0.25 / bars;
+                    nx = ((nx / step).round() * step).clamp(lo + 1e-4, hi - 1e-4);
+                }
+                nx = nx.clamp(0.0, 1.0);
+                if let Some(sm) = self.active_splits_mut().get_mut(i) {
+                    sm.x = nx;
+                }
+                self.status = format!("Split {} at bar {:.2}.", i + 1, nx * bars + 1.0);
+            }
+            if editing && resp.clicked_by(egui::PointerButton::Middle) {
+                remove = Some(i);
+            }
+            let hovered = resp.hovered();
+            let color = if hovered {
+                Color32::from_rgb(255, 150, 150)
+            } else {
+                split_color
+            };
             painter.line_segment(
                 [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
-                Stroke::new(1.5_f32, split_color),
+                Stroke::new(if hovered { 2.5_f32 } else { 1.5_f32 }, color),
             );
-            painter.circle_filled(Pos2::new(x, plot.top() + 8.0), 4.0, split_color);
+            // Grab handle tab near the top of the line.
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(x, plot.top() + 10.0), Vec2::new(10.0, 14.0)),
+                2.0,
+                color,
+            );
             painter.text(
                 Pos2::new(x + 5.0, plot.bottom() - 22.0),
                 egui::Align2::LEFT_TOP,
                 format!("split {} · bar {:.2}", i + 1, s.x * bars + 1.0),
                 egui::FontId::proportional(10.0),
-                split_color,
+                color,
             );
         }
-        if let Some(x) = self.split_drag {
-            let px = self.norm_to_pos(plot, x, 0.0).x;
-            if px >= plot.left() - 4.0 && px <= plot.right() + 4.0 {
-                painter.line_segment(
-                    [Pos2::new(px, plot.top()), Pos2::new(px, plot.bottom())],
-                    Stroke::new(2.5_f32, Color32::from_rgba_unmultiplied(255, 150, 150, 210)),
-                );
-                painter.text(
-                    Pos2::new(px + 5.0, plot.top() + 22.0),
-                    egui::Align2::LEFT_TOP,
-                    "split (release to place)",
-                    egui::FontId::proportional(10.0),
-                    split_color,
-                );
+        if let Some(i) = remove {
+            let splits = self.active_splits_mut();
+            if i < splits.len() {
+                let x = splits.remove(i).x;
+                self.status = format!("Removed split at bar {:.2}.", x * bars + 1.0);
             }
         }
     }
@@ -1637,18 +1675,6 @@ impl App {
 
             let pr = Rect::from_center_size(ppos, Vec2::splat(18.0));
             let resp = ui.interact(pr, ui.id().with(("pt", i)), Sense::click_and_drag());
-            // Right-drag off a node creates a split at the node's time (video-editor style).
-            if resp.dragged_by(egui::PointerButton::Secondary) {
-                let far = ui.input(|inp| {
-                    match (inp.pointer.press_origin(), inp.pointer.interact_pos()) {
-                        (Some(o), Some(c)) => o.distance(c) > 12.0,
-                        _ => false,
-                    }
-                });
-                if far || self.split_drag.is_some() {
-                    self.split_drag = Some(curve.points[i].x);
-                }
-            }
             if resp.dragged_by(egui::PointerButton::Primary) {
                 self.selected = Some(i);
                 let d = resp.drag_delta();
@@ -1671,7 +1697,7 @@ impl App {
             if resp.clicked() {
                 self.selected = Some(i);
             }
-            if resp.secondary_clicked() && self.split_drag.is_none() {
+            if resp.secondary_clicked() {
                 remove_node = Some(i);
             }
             let [r, g, b] = active.rgb();
@@ -1711,8 +1737,8 @@ impl App {
             if resp.clicked() {
                 self.selected = Some(i);
             }
-            // Middle click on the grip straightens the segment.
-            if resp.clicked_by(egui::PointerButton::Middle) {
+            // Right click on the grip straightens the segment.
+            if resp.clicked_by(egui::PointerButton::Secondary) {
                 curve.points[i].bend = 0.0;
                 self.status = format!(
                     "Straightened {} segment {} -> {}.",
@@ -1825,37 +1851,100 @@ impl App {
     }
 
     fn handle_canvas_input(&mut self, ui: &mut egui::Ui, plot: Rect) {
-        // Wheel zooms around the pointer; Shift+wheel or horizontal wheel pans.
+        // Wheel: Ctrl+wheel zooms, Shift+wheel or horizontal wheel pans. In Shape mode a
+        // plain wheel over the plot pushes the wall of the slice under the pointer.
         if ui.rect_contains_pointer(plot) {
-            let (scroll, shift, pointer) = ui.input(|i| {
-                (i.raw_scroll_delta, i.modifiers.shift, i.pointer.hover_pos())
+            let (scroll, shift, ctrl, pointer) = ui.input(|i| {
+                (
+                    i.raw_scroll_delta,
+                    i.modifiers.shift,
+                    i.modifiers.ctrl || i.modifiers.command,
+                    i.pointer.hover_pos(),
+                )
             });
             if scroll.y.abs() > 0.01 {
                 if shift {
                     self.pan_by(-scroll.y / plot.width() * self.view_span());
+                } else if ctrl || self.mode != Mode::Shape {
+                    if let Some(pos) = pointer {
+                        let focus = self.x_to_norm(plot, pos.x);
+                        let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
+                        self.zoom_at(focus, factor);
+                    }
                 } else if let Some(pos) = pointer {
-                    let focus = self.x_to_norm(plot, pos.x);
-                    let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
-                    self.zoom_at(focus, factor);
+                    if pos.y >= plot.top() + 12.0 {
+                        self.wheel_push_split(plot, pos, scroll.y > 0.0);
+                    }
                 }
             } else if scroll.x.abs() > 0.01 {
                 self.pan_by(scroll.x / plot.width() * self.view_span());
             }
         }
 
-        let resp = ui.interact(plot, ui.id().with("canvas"), Sense::click());
+        let resp = ui.interact(plot, ui.id().with("canvas"), Sense::click_and_drag());
+        // Right click on a curve straightens that segment.
         if self.mode == Mode::Shape && resp.secondary_clicked() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if pos.y >= plot.top() + 12.0 {
-                    self.right_click_curve(plot, pos);
-                }
-            }
-        }
-        if self.mode == Mode::Shape && resp.clicked_by(egui::PointerButton::Middle) {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if pos.y >= plot.top() + 12.0 {
                     self.straighten_at(plot, pos);
                 }
+            }
+        }
+        // Middle click adds a split (splits themselves remove on middle click in draw_splits).
+        if self.mode == Mode::Shape && resp.clicked_by(egui::PointerButton::Middle) {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if pos.y >= plot.top() + 12.0 {
+                    self.add_split_at(plot, pos);
+                }
+            }
+        }
+        // Left-drag on the curve body bends the segment under the press point.
+        // Nodes, grips and split handles take their own drags first.
+        if self.mode == Mode::Shape {
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                self.curve_drag = ui
+                    .input(|i| i.pointer.press_origin())
+                    .and_then(|origin| {
+                        let prop = self.active_property;
+                        let bars = self.scope_bars();
+                        let curve = self.active_curves()[prop.index()].clone();
+                        self.nearest_segment(plot, &curve, bars, origin, 9.0)
+                    });
+                if let Some(i) = self.curve_drag {
+                    self.selected = Some(i);
+                }
+            }
+            if resp.dragged_by(egui::PointerButton::Primary) {
+                if let Some(i) = self.curve_drag {
+                    let d = resp.drag_delta();
+                    let prop = self.active_property;
+                    let bars = self.scope_bars();
+                    let mut curve = self.active_curves()[prop.index()].clone();
+                    if i + 1 < curve.points.len() {
+                        let a = curve.points[i];
+                        let b = curve.points[i + 1];
+                        let limit = bend_limit(&a, &b, bars);
+                        if limit > 1e-4 {
+                            let chord = 2.0 / limit;
+                            let k = a.bend.clamp(-limit, limit);
+                            let d_up = -d.y / plot.height();
+                            let new_k = (k + 8.0 * d_up / (chord * chord)).clamp(-limit, limit);
+                            curve.points[i].bend = new_k;
+                            curve.touch();
+                            self.active_curves_mut()[prop.index()] = curve;
+                            self.status = format!(
+                                "{} segment {} -> {}: {:+.2} rad/bar.",
+                                prop.name(),
+                                i + 1,
+                                i + 2,
+                                new_k
+                            );
+                        }
+                    }
+                }
+            }
+            if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                self.curve_drag = None;
             }
         }
         if resp.double_clicked() {
@@ -1926,56 +2015,80 @@ impl App {
         best_seg
     }
 
-    /// Right click on a curve: add a node at the pointer time on the curve.
-    /// The new node keeps the segment's bend, so the curve's shape stays the same.
-    fn right_click_curve(&mut self, plot: Rect, pos: Pos2) {
-        let prop = self.active_property;
+    /// Middle click on the grid or curve: add a split at the pointer time.
+    fn add_split_at(&mut self, plot: Rect, pos: Pos2) {
         let bars = self.scope_bars();
-        let mut curve = self.active_curves()[prop.index()].clone();
-        let Some(i) = self.nearest_segment(plot, &curve, bars, pos, 9.0) else {
-            return;
-        };
-        let a = curve.points[i];
-        let b = curve.points[i + 1];
-        if b.x - a.x < 1e-5 {
-            return;
-        }
         let mut x = self.x_to_norm(plot, pos.x);
         if self.snap {
-            let step = 1.0 / (bars * 4.0);
+            let step = 0.25 / bars;
             x = (x / step).round() * step;
         }
-        let x = if x <= a.x || x >= b.x {
-            (a.x + b.x) * 0.5
-        } else {
-            x
-        };
-        let y = curve.eval(x, bars);
-        let bend = a.bend;
-        curve.points.push(Point { x, y, bend });
-        curve.sort();
-        curve.touch();
-        let sel = curve
-            .points
-            .iter()
-            .enumerate()
-            .min_by(|p, q| {
-                (p.1.x - x)
-                    .abs()
-                    .partial_cmp(&(q.1.x - x).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(idx, _)| idx);
-        self.active_curves_mut()[prop.index()] = curve;
-        self.selected = sel;
-        self.status = format!(
-            "Added {} node at bar {:.2}.",
-            prop.name(),
-            x * bars + 1.0
-        );
+        let x = x.clamp(0.0, 1.0);
+        if x <= 0.0 || x >= 1.0 {
+            self.status = "A split needs to be inside the pattern.".to_owned();
+            return;
+        }
+        self.commit_split(x);
     }
 
-    /// Middle click on a curve: straighten the nearest segment (bend = 0).
+    /// Wheel between splits: grow the slice under the pointer by one grid step.
+    /// Wheel up pushes the split on the left of the slice left; wheel down pushes
+    /// the split on the right of the slice right. The slice ends are fixed walls.
+    fn wheel_push_split(&mut self, plot: Rect, pos: Pos2, up: bool) {
+        let bars = self.scope_bars();
+        let step = 0.25 / bars; // one beat grid step
+        let x = self.x_to_norm(plot, pos.x);
+        let splits = self.active_splits().clone();
+        // Find the slice [left split, right split] that holds x.
+        let mut left: Option<usize> = None;
+        let mut right: Option<usize> = None;
+        for (i, s) in splits.iter().enumerate() {
+            if s.x <= x {
+                left = Some(i);
+            } else if right.is_none() {
+                right = Some(i);
+            }
+        }
+        let (which, dir) = if up {
+            match left {
+                Some(i) => (i, -1.0_f32),
+                None => {
+                    self.status = "No split on the left to push.".to_owned();
+                    return;
+                }
+            }
+        } else {
+            match right {
+                Some(i) => (i, 1.0_f32),
+                None => {
+                    self.status = "No split on the right to push.".to_owned();
+                    return;
+                }
+            }
+        };
+        let cur = splits[which].x;
+        let g = cur / step;
+        // Off grid: land on the nearest grid line in the push direction.
+        let target = if (g - g.round()).abs() > 0.02 {
+            (if dir > 0.0 { g.ceil() } else { g.floor() }) * step
+        } else {
+            (g.round() + dir) * step
+        };
+        let lo = if which > 0 { splits[which - 1].x } else { 0.0 };
+        let hi = if which + 1 < splits.len() {
+            splits[which + 1].x
+        } else {
+            1.0
+        };
+        if target <= lo + 1e-4 || target >= hi - 1e-4 {
+            self.status = "Split cannot move past the next split or the pattern end.".to_owned();
+            return;
+        }
+        self.active_splits_mut()[which].x = target;
+        self.status = format!("Split {} at bar {:.2}.", which + 1, target * bars + 1.0);
+    }
+
+    /// Right click on a curve: straighten the nearest segment (bend = 0).
     fn straighten_at(&mut self, plot: Rect, pos: Pos2) {
         let prop = self.active_property;
         let bars = self.scope_bars();
@@ -2005,7 +2118,7 @@ impl App {
         ui.label(if self.mode == Mode::Listen {
             "Listen: playback and inspection. Transport, ruler, playhead and audio are shared with Shape."
         } else {
-"Shape: left-drag nodes; right-click a curve to add a node, right-click a node to remove it, middle-click a curve to straighten it, right-drag a node off it for a split. One active property at a time; defaults stay hidden until changed."
+"Shape: left-drag nodes, curve (bend), or split handles; double-click curve to add a node. Right-click node removes it, right-click curve straightens it. Middle-click adds/removes a split; wheel between splits pushes the wall of that slice (Ctrl+wheel zooms). One active property at a time; defaults stay hidden until changed."
         });
         ui.separator();
 
@@ -3055,20 +3168,6 @@ impl eframe::App for App {
             self.draw_splits(ui, plot);
             self.draw_playhead(ui, plot);
         });
-        // A right-drag that left a node places a split on release.
-        let (right_down, right_released) = ctx.input(|i| {
-            (
-                i.pointer.button_down(egui::PointerButton::Secondary),
-                i.pointer.button_released(egui::PointerButton::Secondary),
-            )
-        });
-        if !right_down {
-            if let Some(x) = self.split_drag.take() {
-                if right_released {
-                    self.commit_split(x);
-                }
-            }
-        }
         self.commit_undo(ctx);
     }
 }
