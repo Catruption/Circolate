@@ -87,6 +87,27 @@ One line per decision, plain English. Update as decisions change.
 - Operators (`+ - * ± ^ :count`) — format supports, playback doesn't.
 - Format-on-save — command exists (`Ctrl+Shift+I`), not auto-on-save.
 
+## Shape editor (circolate-gui)
+
+- The editor has one model of the shape: **bend curves**. A segment has one `bend` number in rad/bar and is a circular arc. Positive bends up. Bends clamp at the semicircle limit. There is no Bezier type and no handle pairs. Curves draw as plain lines, with no fill under or above them.
+- **Splits are the source of truth.** Each split owns the slice that starts at its time, and the slice carries one instrument name or silence. The old `regions` list is legacy: it loads, but the editor does not use it for display or editing.
+- The **first split is pinned at the start** (x = 0). It cannot be dragged or removed. Files with no split at the start get one on load. Old splits without an instrument name load as `default`.
+- **Colors:** black background, dark grey grid, light grey key-note Hz labels, white curve nodes, white vertical split lines. A split line fades into its instrument color at the header, and a colored node on the line shows the split's owner.
+- **Instrument vs silence:** the default instrument is named `default` and draws as a solid white line. Instrument slices are solid in their instrument color. Silence (empty instrument name) draws as dashed white. So solid white = default instrument, dashed white = silence only.
+- **No Listen/Shape modes.** Transport and editing are always available. The bottom source-region strip is removed; the inspector has a splits/instruments list instead.
+- **Transport matches the player keys:** Right plays forward, Left plays reverse, Space is play/pause, Home stops to the start, `[`/`]` move to the previous/next bar. A second press in the same direction pauses, and fast presses step through 1x, 4x, 16x. Up/Down change preview volume by 5%, M mutes.
+- **Mouse map:** left-drag a node moves it; left-drag a curve body bends the segment; double-click a curve adds a node; right-click a node removes it (endpoints stay); right-click a curve or bend grip straightens it; middle-click adds a split; middle-click a split line removes it (not split 0); wheel between splits pushes the left split left or the right split right by one beat step; Ctrl+wheel zooms; Shift+wheel or horizontal wheel pans.
+
+## Shape editor and halotext blending
+
+- Halotext keeps its full blending: it mixes any number of sources, with crossfades and ramps. The editor does not remove or limit this.
+- The **pitch curve is the backbone** of the editor and stays simple. Each other backend feature is an **optional curve layer** on the same pattern timeline, using the same bend-curve model and editor controls.
+- A layer with **no points set is off**. The backend ignores it, and the frontend does not show it. This matches the rule "unset = ignore".
+- Do **not** put blend data on curve nodes. Nodes stay pure (x, y, bend). Extra data on nodes would share handles with pitch and be invisible to the user.
+- Do **not** give each feature its own pattern. Layers share one timeline, so they add no lanes and no extra space. Only the active layer is shown for edit; other set layers stay as faint ghosts.
+- The editor shows one layer at a time. A blend slice is not edited on the canvas; it is marked with a simple chip (for example "blend: 3") and edited in text or in a small list. Saving from the GUI must keep unknown blend data as-is, so nothing is lost.
+- Backend combination stays simple and per sample: offsets add, scale factors multiply, and missing layers add nothing. How note slides draw is decided later; they can use the same curve and points.
+
 ## What deletion means
 
 - "Drop X" = X doesn't ship. Not migrated to a new form, just gone.
