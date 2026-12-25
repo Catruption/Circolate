@@ -1559,6 +1559,7 @@ impl App {
         let handle_color = Color32::from_rgb(255, 191, 105);
         let handle_line = Color32::from_rgba_unmultiplied(255, 191, 105, 120);
         let mut changed = false;
+        let mut remove_node: Option<usize> = None;
         for i in 0..n {
             let p = curve.points[i];
             let ppos = self.norm_to_pos(plot, p.x, p.y);
@@ -1626,6 +1627,9 @@ impl App {
             if resp.clicked() {
                 self.selected = Some(i);
             }
+            if resp.secondary_clicked() {
+                remove_node = Some(i);
+            }
             let [r, g, b] = active.rgb();
             let color = if selected {
                 Color32::from_rgb(235, 248, 255)
@@ -1664,6 +1668,16 @@ impl App {
                 if resp.clicked() {
                     self.selected = Some(i);
                 }
+                if resp.secondary_clicked() {
+                    curve.points[i].bend = 0.0;
+                    self.status = format!(
+                        "Straightened {} segment {} -> {}.",
+                        active.name(),
+                        i + 1,
+                        i + 2
+                    );
+                    changed = true;
+                }
                 let color = if seg_selected || resp.hovered() {
                     Color32::from_rgb(255, 235, 190)
                 } else {
@@ -1688,6 +1702,23 @@ impl App {
                         color,
                     );
                 }
+            }
+        }
+
+        if let Some(i) = remove_node {
+            if i == 0 || i + 1 >= n {
+                self.status = "Endpoints stay; right-click a middle node to remove it.".to_owned();
+            } else {
+                let x = curve.points[i].x;
+                curve.points.remove(i);
+                curve.sort();
+                self.selected = None;
+                self.status = format!(
+                    "Removed {} node at bar {:.2}.",
+                    active.name(),
+                    x * bars + 1.0
+                );
+                changed = true;
             }
         }
 
@@ -1770,6 +1801,13 @@ impl App {
         }
 
         let resp = ui.interact(plot, ui.id().with("canvas"), Sense::click());
+        if self.mode == Mode::Shape && resp.secondary_clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if pos.y >= plot.top() + 12.0 {
+                    self.right_click_curve(plot, pos);
+                }
+            }
+        }
         if resp.double_clicked() {
             if self.mode == Mode::Shape {
                 if let Some(pos) = resp.interact_pointer_pos() {
@@ -1794,6 +1832,100 @@ impl App {
         }
     }
 
+    /// Right click on a curve: straighten a bent segment, or add a node on a
+    /// straight segment at the pointer. Nodes are added/removed on straight segments only,
+    /// so a stray click cannot change a curve that is already shaped.
+    fn right_click_curve(&mut self, plot: Rect, pos: Pos2) {
+        let prop = self.active_property;
+        let bars = self.scope_bars();
+        let mut curve = self.active_curves()[prop.index()].clone();
+        let n = curve.points.len();
+        if n < 2 {
+            return;
+        }
+        // Only edit when the pointer is near the curve itself.
+        let mut best = 9.0f32;
+        let mut best_seg: Option<usize> = None;
+        for i in 0..n - 1 {
+            let (a, b) = (curve.points[i], curve.points[i + 1]);
+            let samples = match curve.curve_type {
+                CurveType::Bezier => polyline(&[a, b], 28),
+                CurveType::Bend => bend_polyline(&[a, b], bars, 28),
+            };
+            for w in samples.windows(2) {
+                let p0 = self.norm_to_pos(plot, w[0].0, w[0].1);
+                let p1 = self.norm_to_pos(plot, w[1].0, w[1].1);
+                let d = segment_dist(pos, p0, p1);
+                if d < best {
+                    best = d;
+                    best_seg = Some(i);
+                }
+            }
+        }
+        let Some(i) = best_seg else { return };
+        let (a, b) = (curve.points[i], curve.points[i + 1]);
+        let bent = match curve.curve_type {
+            CurveType::Bend => effective_bend(&a, &b, bars).abs() > 0.005,
+            CurveType::Bezier => a.h2 != V2::default() || b.h1 != V2::default(),
+        };
+        if bent {
+            match curve.curve_type {
+                CurveType::Bend => curve.points[i].bend = 0.0,
+                CurveType::Bezier => {
+                    curve.points[i].h2 = V2::default();
+                    curve.points[i + 1].h1 = V2::default();
+                }
+            }
+            curve.touch();
+            self.active_curves_mut()[prop.index()] = curve;
+            self.status = format!(
+                "Straightened {} segment {} -> {}.",
+                prop.name(),
+                i + 1,
+                i + 2
+            );
+            return;
+        }
+        // Straight segment: place a new node near the click, between the two ends.
+        let x0 = a.x;
+        let x1 = b.x;
+        if x1 - x0 < 1e-5 {
+            return;
+        }
+        let mut x = self.x_to_norm(plot, pos.x);
+        if self.snap {
+            let step = 1.0 / (bars * 4.0);
+            x = (x / step).round() * step;
+        }
+        let x = if x <= x0 || x >= x1 {
+            (x0 + x1) * 0.5
+        } else {
+            x
+        };
+        let y = self.y_to_norm(plot, pos.y);
+        curve.points.push(Point::flat(x, y));
+        curve.sort();
+        curve.touch();
+        let sel = curve
+            .points
+            .iter()
+            .enumerate()
+            .min_by(|p, q| {
+                (p.1.x - x)
+                    .abs()
+                    .partial_cmp(&(q.1.x - x).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(idx, _)| idx);
+        self.active_curves_mut()[prop.index()] = curve;
+        self.selected = sel;
+        self.status = format!(
+            "Added {} node at bar {:.2}.",
+            prop.name(),
+            x * bars + 1.0
+        );
+    }
+
     // ── inspector ──────────────────────────────────────────────────────
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
@@ -1801,7 +1933,7 @@ impl App {
         ui.label(if self.mode == Mode::Listen {
             "Listen: playback and inspection. Transport, ruler, playhead and audio are shared with Shape."
         } else {
-            "Shape: drag points and handles, or bend grips in bend mode. One active property at a time; defaults stay hidden until changed."
+"Shape: left-drag nodes; right-click a curve to straighten it, right-click again to add a node, right-click a node to remove it. One active property at a time; defaults stay hidden until changed."
         });
         ui.separator();
 
@@ -2634,6 +2766,16 @@ fn draw_resonance_glow(
         let a = ((40.0 + 170.0 * res) * alpha).clamp(0.0, 255.0) as u8;
         painter.circle_filled(*p, radius, Color32::from_rgba_unmultiplied(r, g, b, a));
     }
+}
+
+fn segment_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 < 1e-6 {
+        return (p - a).length();
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length()
 }
 
 fn fill_between(painter: &egui::Painter, samples: &[Pos2], baseline: impl Fn(f32) -> f32, fill: Color32) {
