@@ -297,28 +297,12 @@ impl App {
     }
 
     fn curve_polyline(&self, plot: Rect, curve: &Curve) -> Vec<Pos2> {
-        let pts = &curve.points;
-        let mut out = Vec::new();
-        if pts.is_empty() {
-            return out;
-        }
-        out.push(self.norm_to_pos(plot, pts[0].x, pts[0].y));
-        if pts.len() == 1 {
-            return out;
-        }
-        for w in pts.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let p0 = self.norm_to_pos(plot, a.x, a.y);
-            let p1 = self.handle_pos(plot, p0, a.h2);
-            let p3 = self.norm_to_pos(plot, b.x, b.y);
-            let p2 = self.handle_pos(plot, p3, b.h1);
-            let steps = 28;
-            for i in 1..=steps {
-                let t = i as f32 / steps as f32;
-                out.push(cubic(p0, p1, p2, p3, t));
-            }
-        }
-        out
+        let bars = self.scope_bars();
+        curve
+            .polyline(bars, 28)
+            .into_iter()
+            .map(|(x, y)| self.norm_to_pos(plot, x, y))
+            .collect()
     }
 
     fn modulated_polyline(&self, plot: Rect, curve: &Curve, cycle: &Cycle, bars: f32, bpm: f32) -> Vec<Pos2> {
@@ -329,7 +313,7 @@ impl App {
         let mut out = Vec::with_capacity(n + 1);
         for i in 0..=n {
             let x = self.view_start + (i as f32 / n as f32) * self.view_span();
-            let y = (eval_y(&curve.points, x) + cycle.offset_at(x, bars, bpm)).clamp(0.0, 1.0);
+            let y = (curve.eval(x, bars) + cycle.offset_at(x, bars, bpm)).clamp(0.0, 1.0);
             out.push(self.norm_to_pos(plot, x, y));
         }
         out
@@ -650,7 +634,7 @@ impl App {
             return;
         }
         let prop = self.active_property;
-        let orig = self.active_curves()[prop.index()].points.clone();
+        let orig = self.active_curves()[prop.index()].clone();
         let period = n_bars / total;
         let steps = ((n_bars * 4.0).round() as usize).max(4);
         let repeats = (total / n_bars).ceil() as usize;
@@ -662,7 +646,7 @@ impl App {
                     break;
                 }
                 let src_x = (i as f32 / steps as f32) * period;
-                let y = eval_y(&orig, src_x);
+                let y = orig.eval(src_x, total);
                 pts.push(Point::flat(x.clamp(0.0, 1.0), y));
             }
         }
@@ -1525,7 +1509,7 @@ impl App {
             if prop == Property::Resonance {
                 let cutoff = &curves_snapshot[Property::Cutoff.index()];
                 let cutoff_samples = self.curve_polyline(plot, cutoff);
-                draw_resonance_glow(&painter, &cutoff_samples, &curves_snapshot[prop.index()], 0.4);
+                draw_resonance_glow(&painter, &cutoff_samples, &curves_snapshot[prop.index()], bars, 0.4);
             } else {
                 let samples = self.curve_polyline(plot, &curves_snapshot[prop.index()]);
                 draw_property_shape(&painter, plot, prop, &samples, 0.35);
@@ -1548,7 +1532,7 @@ impl App {
                 cutoff_samples.clone(),
                 Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(190, 150, 255, 90)),
             ));
-            draw_resonance_glow(&painter, &cutoff_samples, &curve, 1.0);
+            draw_resonance_glow(&painter, &cutoff_samples, &curve, bars, 1.0);
         } else {
             let samples = self.curve_polyline(plot, &curve);
             draw_property_shape(&painter, plot, active, &samples, 1.0);
@@ -1578,42 +1562,44 @@ impl App {
         for i in 0..n {
             let p = curve.points[i];
             let ppos = self.norm_to_pos(plot, p.x, p.y);
-            let h1 = self.handle_pos(plot, ppos, p.h1);
-            let h2 = self.handle_pos(plot, ppos, p.h2);
             let selected = self.selected == Some(i);
             if ppos.x < plot.left() - 16.0 || ppos.x > plot.right() + 16.0 {
                 continue;
             }
 
-            if i > 0 {
-                painter.line_segment([ppos, h1], Stroke::new(1.0_f32, handle_line));
-                let r = Rect::from_center_size(h1, Vec2::splat(14.0));
-                let resp = ui.interact(r, ui.id().with(("h1", i)), Sense::drag());
-                if resp.dragged() {
-                    self.selected = Some(i);
-                    let d = resp.drag_delta();
-                    curve.points[i].h1.x =
-                        (curve.points[i].h1.x + d.x / plot.width() * span).clamp(-0.5, 0.0);
-                    curve.points[i].h1.y =
-                        (curve.points[i].h1.y + d.y / plot.height()).clamp(-0.5, 0.5);
-                    changed = true;
+            if curve.curve_type == CurveType::Bezier {
+                let h1 = self.handle_pos(plot, ppos, p.h1);
+                let h2 = self.handle_pos(plot, ppos, p.h2);
+                if i > 0 {
+                    painter.line_segment([ppos, h1], Stroke::new(1.0_f32, handle_line));
+                    let r = Rect::from_center_size(h1, Vec2::splat(14.0));
+                    let resp = ui.interact(r, ui.id().with(("h1", i)), Sense::drag());
+                    if resp.dragged() {
+                        self.selected = Some(i);
+                        let d = resp.drag_delta();
+                        curve.points[i].h1.x =
+                            (curve.points[i].h1.x + d.x / plot.width() * span).clamp(-0.5, 0.0);
+                        curve.points[i].h1.y =
+                            (curve.points[i].h1.y + d.y / plot.height()).clamp(-0.5, 0.5);
+                        changed = true;
+                    }
+                    painter.circle_filled(h1, 4.5, handle_color);
                 }
-                painter.circle_filled(h1, 4.5, handle_color);
-            }
-            if i + 1 < n {
-                painter.line_segment([ppos, h2], Stroke::new(1.0_f32, handle_line));
-                let r = Rect::from_center_size(h2, Vec2::splat(14.0));
-                let resp = ui.interact(r, ui.id().with(("h2", i)), Sense::drag());
-                if resp.dragged() {
-                    self.selected = Some(i);
-                    let d = resp.drag_delta();
-                    curve.points[i].h2.x =
-                        (curve.points[i].h2.x + d.x / plot.width() * span).clamp(0.0, 0.5);
-                    curve.points[i].h2.y =
-                        (curve.points[i].h2.y + d.y / plot.height()).clamp(-0.5, 0.5);
-                    changed = true;
+                if i + 1 < n {
+                    painter.line_segment([ppos, h2], Stroke::new(1.0_f32, handle_line));
+                    let r = Rect::from_center_size(h2, Vec2::splat(14.0));
+                    let resp = ui.interact(r, ui.id().with(("h2", i)), Sense::drag());
+                    if resp.dragged() {
+                        self.selected = Some(i);
+                        let d = resp.drag_delta();
+                        curve.points[i].h2.x =
+                            (curve.points[i].h2.x + d.x / plot.width() * span).clamp(0.0, 0.5);
+                        curve.points[i].h2.y =
+                            (curve.points[i].h2.y + d.y / plot.height()).clamp(-0.5, 0.5);
+                        changed = true;
+                    }
+                    painter.circle_filled(h2, 4.5, handle_color);
                 }
-                painter.circle_filled(h2, 4.5, handle_color);
             }
 
             let pr = Rect::from_center_size(ppos, Vec2::splat(18.0));
@@ -1648,6 +1634,61 @@ impl App {
             };
             painter.circle_filled(ppos, 6.5, color);
             painter.circle_stroke(ppos, 6.5, Stroke::new(1.5_f32, Color32::from_rgb(20, 28, 34)));
+        }
+
+        // Bend model: one grip per segment at the arc's middle; drag it up/down to set
+        // the bend in radians per bar. No end handles, time only goes forward.
+        if curve.curve_type == CurveType::Bend {
+            for i in 0..n.saturating_sub(1) {
+                let a = curve.points[i];
+                let b = curve.points[i + 1];
+                let limit = bend_limit(&a, &b, bars);
+                let k = a.bend.clamp(-limit, limit);
+                let (mx, my) = bend_point(&a, &b, bars, k, 0.5);
+                let mpos = self.norm_to_pos(plot, mx, my);
+                if mpos.x < plot.left() - 16.0 || mpos.x > plot.right() + 16.0 {
+                    continue;
+                }
+                let seg_selected = self.selected == Some(i);
+                let r = Rect::from_center_size(mpos, Vec2::splat(16.0));
+                let resp = ui.interact(r, ui.id().with(("bend", i)), Sense::click_and_drag());
+                if resp.dragged() && limit > 1e-4 {
+                    self.selected = Some(i);
+                    let d = resp.drag_delta();
+                    let chord = 2.0 / limit;
+                    let d_up = -d.y / plot.height();
+                    let new_k = (k + 8.0 * d_up / (chord * chord)).clamp(-limit, limit);
+                    curve.points[i].bend = new_k;
+                    changed = true;
+                }
+                if resp.clicked() {
+                    self.selected = Some(i);
+                }
+                let color = if seg_selected || resp.hovered() {
+                    Color32::from_rgb(255, 235, 190)
+                } else {
+                    handle_color
+                };
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        Pos2::new(mpos.x, mpos.y - 6.0),
+                        Pos2::new(mpos.x + 6.0, mpos.y),
+                        Pos2::new(mpos.x, mpos.y + 6.0),
+                        Pos2::new(mpos.x - 6.0, mpos.y),
+                    ],
+                    color,
+                    Stroke::new(1.5_f32, Color32::from_rgb(20, 28, 34)),
+                ));
+                if seg_selected || resp.hovered() {
+                    painter.text(
+                        mpos + Vec2::new(10.0, -10.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!("{:+.2} rad/bar", curve.points[i].bend),
+                        egui::FontId::monospace(11.0),
+                        color,
+                    );
+                }
+            }
         }
 
         if changed {
@@ -1760,7 +1801,7 @@ impl App {
         ui.label(if self.mode == Mode::Listen {
             "Listen: playback and inspection. Transport, ruler, playhead and audio are shared with Shape."
         } else {
-            "Shape: drag points/handles. One active property at a time; defaults stay hidden until changed."
+            "Shape: drag points and handles, or bend grips in bend mode. One active property at a time; defaults stay hidden until changed."
         });
         ui.separator();
 
@@ -2006,6 +2047,59 @@ impl App {
                     p.x * scope_bars + 1.0,
                     1.0 - p.y
                 ));
+            }
+        }
+
+        // Curve type: bezier handles or one bend number per segment (rad/bar).
+        let prop = self.active_property;
+        let curve_type = self.active_curves()[prop.index()].curve_type;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Curve type");
+            for t in CurveType::ALL {
+                if ui.selectable_label(curve_type == t, t.name()).clicked() && curve_type != t {
+                    let curve = &mut self.active_curves_mut()[prop.index()];
+                    curve.curve_type = t;
+                    curve.touch();
+                    self.status = format!("{} curve: {}.", prop.name(), t.name());
+                }
+            }
+        });
+        if curve_type == CurveType::Bend {
+            if let Some(i) = self.selected {
+                let bars = self.scope_bars();
+                let pts = self.active_curves()[prop.index()].points.clone();
+                if i + 1 < pts.len() {
+                    let a = pts[i];
+                    let b = pts[i + 1];
+                    let limit = bend_limit(&a, &b, bars);
+                    let mut k = a.bend.clamp(-limit, limit);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("Bend point {} -> {} (rad/bar)", i + 1, i + 2));
+                        if ui
+                            .add(egui::DragValue::new(&mut k).speed(0.01).max_decimals(2))
+                            .changed()
+                        {
+                            let curve = &mut self.active_curves_mut()[prop.index()];
+                            curve.points[i].bend = k.clamp(-limit, limit);
+                            curve.touch();
+                        }
+                        if ui.button("Flip sign").clicked() {
+                            let curve = &mut self.active_curves_mut()[prop.index()];
+                            curve.points[i].bend = -curve.points[i].bend;
+                            curve.touch();
+                        }
+                    });
+                    ui.small(format!(
+                        "limit ±{:.2} rad/bar (semicircle); positive bends up",
+                        limit
+                    ));
+                } else {
+                    ui.small(
+                        "Bend lives on the segment after a point; select a point that has a next point.",
+                    );
+                }
+            } else {
+                ui.small("Select a point or a diamond grip on the curve to edit its bend number.");
             }
         }
         ui.horizontal_wrapped(|ui| {
@@ -2525,6 +2619,7 @@ fn draw_resonance_glow(
     painter: &egui::Painter,
     cutoff: &[Pos2],
     res_curve: &Curve,
+    bars: f32,
     alpha: f32,
 ) {
     if cutoff.len() < 2 {
@@ -2534,7 +2629,7 @@ fn draw_resonance_glow(
     let n = (cutoff.len() - 1) as f32;
     for (i, p) in cutoff.iter().enumerate() {
         let x = i as f32 / n.max(1.0);
-        let res = (1.0 - eval_y(&res_curve.points, x)).clamp(0.0, 1.0);
+        let res = (1.0 - res_curve.eval(x, bars)).clamp(0.0, 1.0);
         let radius = 1.0 + res * 7.0;
         let a = ((40.0 + 170.0 * res) * alpha).clamp(0.0, 255.0) as u8;
         painter.circle_filled(*p, radius, Color32::from_rgba_unmultiplied(r, g, b, a));
@@ -2607,18 +2702,6 @@ fn draw_property_shape(
             painter.add(egui::Shape::line(samples.to_vec(), stroke));
         }
     }
-}
-
-fn cubic(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
-    let it = 1.0 - t;
-    let a = it * it * it;
-    let b = 3.0 * it * it * t;
-    let c = 3.0 * it * t * t;
-    let d = t * t * t;
-    Pos2::new(
-        a * p0.x + b * p1.x + c * p2.x + d * p3.x,
-        a * p0.y + b * p1.y + c * p2.y + d * p3.y,
-    )
 }
 
 impl eframe::App for App {

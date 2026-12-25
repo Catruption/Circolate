@@ -81,12 +81,16 @@ impl V2 {
 pub struct Point {
     pub x: f32,
     pub y: f32,
-    /// Incoming handle offset, in canvas-normalized units.
+    /// Incoming handle offset, in canvas-normalized units. Used by `CurveType::Bezier`.
     #[serde(default)]
     pub h1: V2,
-    /// Outgoing handle offset, in canvas-normalized units.
+    /// Outgoing handle offset, in canvas-normalized units. Used by `CurveType::Bezier`.
     #[serde(default)]
     pub h2: V2,
+    /// Bend of the segment after this point, in radians per bar, for `CurveType::Bend`.
+    /// Positive bends toward the top of the canvas (higher pitch). Time only goes forward.
+    #[serde(default)]
+    pub bend: f32,
 }
 
 impl Point {
@@ -96,6 +100,7 @@ impl Point {
             y,
             h1: V2::new(-0.035, 0.0),
             h2: V2::new(0.035, 0.0),
+            bend: 0.0,
         }
     }
 
@@ -105,6 +110,28 @@ impl Point {
             y,
             h1: V2::default(),
             h2: V2::default(),
+            bend: 0.0,
+        }
+    }
+}
+
+/// How a curve's segments are shaped between its points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CurveType {
+    /// Classic cubic Bezier with an incoming and an outgoing handle per point.
+    #[default]
+    Bezier,
+    /// Circular-arc segments. Each segment has one bend number in radians per bar.
+    Bend,
+}
+
+impl CurveType {
+    pub const ALL: [CurveType; 2] = [CurveType::Bezier, CurveType::Bend];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CurveType::Bezier => "bezier",
+            CurveType::Bend => "bend (rad/bar)",
         }
     }
 }
@@ -120,6 +147,9 @@ pub struct Curve {
     /// Points kept before a bake, so Unbake is non-destructive.
     #[serde(default)]
     pub pre_bake: Option<Vec<Point>>,
+    /// Segment shape model. Defaults to bezier for older project files.
+    #[serde(default)]
+    pub curve_type: CurveType,
 }
 
 impl Curve {
@@ -130,7 +160,21 @@ impl Curve {
             deviated: false,
             baked: false,
             pre_bake: None,
+            curve_type: CurveType::Bezier,
         }
+    }
+
+    /// Samples of the curve in normalized coordinates, according to its curve type.
+    pub fn polyline(&self, bars: f32, steps_per_seg: usize) -> Vec<(f32, f32)> {
+        match self.curve_type {
+            CurveType::Bezier => polyline(&self.points, steps_per_seg),
+            CurveType::Bend => bend_polyline(&self.points, bars, steps_per_seg),
+        }
+    }
+
+    /// Curve y (0..1) at normalized x, according to its curve type.
+    pub fn eval(&self, x: f32, bars: f32) -> f32 {
+        eval_polyline(&self.polyline(bars, 24), x)
     }
 
     pub fn reset(&mut self, prop: Property) {
@@ -157,7 +201,7 @@ impl Curve {
         let mut baked = Vec::with_capacity(n + 1);
         for i in 0..=n {
             let x = i as f32 / n as f32;
-            let y = (eval_y(&self.points, x) + cycle.offset_at(x, bars, bpm)).clamp(0.0, 1.0);
+            let y = (self.eval(x, bars) + cycle.offset_at(x, bars, bpm)).clamp(0.0, 1.0);
             baked.push(Point::flat(x, y));
         }
         self.pre_bake = Some(std::mem::replace(&mut self.points, baked));
@@ -693,6 +737,9 @@ fn normalize_curves(curves: &mut Vec<Curve>, cycles: &mut Vec<Cycle>) {
             if !p.y.is_finite() {
                 p.y = prop.default_y();
             }
+            if !p.bend.is_finite() {
+                p.bend = 0.0;
+            }
         }
         let cycle = &mut cycles[prop.index()];
         if !cycle.rate_beats.is_finite() || cycle.rate_beats <= 0.0 {
@@ -748,15 +795,14 @@ pub fn polyline(points: &[Point], steps_per_seg: usize) -> Vec<(f32, f32)> {
     out
 }
 
-/// Evaluate the curve's y (0..1) at normalized x.
-pub fn eval_y(points: &[Point], x: f32) -> f32 {
-    if points.is_empty() {
+/// Evaluate a sampled polyline's y at x.
+pub fn eval_polyline(line: &[(f32, f32)], x: f32) -> f32 {
+    if line.is_empty() {
         return 0.5;
     }
-    if points.len() == 1 {
-        return points[0].y;
+    if line.len() == 1 {
+        return line[0].1;
     }
-    let line = polyline(points, 24);
     if x <= line[0].0 {
         return line[0].1;
     }
@@ -772,6 +818,75 @@ pub fn eval_y(points: &[Point], x: f32) -> f32 {
         }
     }
     line.last().map(|p| p.1).unwrap_or(0.5)
+}
+
+/// Largest usable bend for the segment from `a` to `b`, in radians per bar.
+/// At this value the segment is a full semicircle.
+pub fn bend_limit(a: &Point, b: &Point, bars: f32) -> f32 {
+    let chord = bend_chord(a, b, bars);
+    if chord < 1e-6 {
+        0.0
+    } else {
+        2.0 / chord
+    }
+}
+
+/// Bend actually drawn for the segment, clamped to `±bend_limit`.
+pub fn effective_bend(a: &Point, b: &Point, bars: f32) -> f32 {
+    let limit = bend_limit(a, b, bars);
+    a.bend.clamp(-limit, limit)
+}
+
+/// Chord length in (bars, normalized height) units; y is positive up.
+fn bend_chord(a: &Point, b: &Point, bars: f32) -> f32 {
+    let dx = (b.x - a.x).max(0.0) * bars.max(1e-3);
+    let dy = -(b.y - a.y);
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Point at parameter `t` (0..1) on the circular arc from `a` to `b` with
+/// effective bend `bend`. Returns normalized canvas (x, y), y positive down.
+pub fn bend_point(a: &Point, b: &Point, bars: f32, bend: f32, t: f32) -> (f32, f32) {
+    let bars = bars.max(1e-3);
+    let ax = a.x * bars;
+    let ay = -a.y;
+    let bx = b.x * bars;
+    let by = -b.y;
+    let dx = bx - ax;
+    let dy = by - ay;
+    let chord = (dx * dx + dy * dy).sqrt();
+    let turn = bend * chord;
+    if chord < 1e-6 || turn.abs() < 1e-4 {
+        return (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+    }
+    // Positive bend bulges toward the top of the canvas (up in these coordinates).
+    let k = -bend;
+    let theta = 2.0 * (k * chord * 0.5).clamp(-1.0, 1.0).asin();
+    let chord_angle = dy.atan2(dx);
+    let start_angle = chord_angle - theta * 0.5;
+    let radius = 1.0 / k;
+    let s = t * theta;
+    let angle = start_angle + s;
+    let px = ax + radius * (angle.sin() - start_angle.sin());
+    let py = ay - radius * (angle.cos() - start_angle.cos());
+    (px / bars, -py)
+}
+
+/// Sample circular-arc segments into a polyline in normalized coordinates.
+pub fn bend_polyline(points: &[Point], bars: f32, steps_per_seg: usize) -> Vec<(f32, f32)> {
+    let mut out = Vec::new();
+    if points.is_empty() {
+        return out;
+    }
+    out.push((points[0].x, points[0].y));
+    for w in points.windows(2) {
+        let k = effective_bend(&w[0], &w[1], bars);
+        for i in 1..=steps_per_seg {
+            let t = i as f32 / steps_per_seg as f32;
+            out.push(bend_point(&w[0], &w[1], bars, k, t));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -848,6 +963,58 @@ mod tests {
             .chips()
             .iter()
             .any(|c| c.starts_with("att ")));
+    }
+
+    #[test]
+    fn bend_segment_passes_through_endpoints() {
+        let mut c = Curve::flat(Property::Pitch);
+        c.curve_type = CurveType::Bend;
+        c.points[0].bend = 1.0;
+        assert!((c.eval(0.0, 4.0) - 0.5).abs() < 1e-4);
+        assert!((c.eval(1.0, 4.0) - 0.5).abs() < 1e-4);
+        // Positive bend bulges toward the top of the canvas (smaller y).
+        let mid = c.eval(0.5, 4.0);
+        assert!(mid < 0.5 - 0.05, "mid {mid} did not bend up");
+        // Flipping the number mirrors the bend.
+        c.points[0].bend = -1.0;
+        let flipped = c.eval(0.5, 4.0);
+        assert!((mid + flipped - 1.0).abs() < 1e-3, "mid {mid} flipped {flipped}");
+        // Zero bend is a straight line.
+        c.points[0].bend = 0.0;
+        assert!((c.eval(0.25, 4.0) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn bend_clamps_at_semicircle() {
+        let a = Point::flat(0.0, 0.5);
+        let b = Point::flat(1.0, 0.5);
+        // One bar wide, flat: chord is 1 bar, so a semicircle is 2 rad/bar.
+        assert!((bend_limit(&a, &b, 1.0) - 2.0).abs() < 1e-4);
+        let mut big = a;
+        big.bend = 50.0;
+        assert!((effective_bend(&big, &b, 1.0) - 2.0).abs() < 1e-4);
+        let (mx, my) = bend_point(&a, &b, 1.0, effective_bend(&big, &b, 1.0), 0.5);
+        assert!((mx - 0.5).abs() < 1e-3);
+        assert!(my.abs() < 1e-3, "semicircle top should reach canvas top, got {my}");
+    }
+
+    #[test]
+    fn bend_curve_json_round_trip() {
+        let mut p = Project::default();
+        let c = &mut p.curves[Property::Pitch.index()];
+        c.curve_type = CurveType::Bend;
+        c.points[1].bend = -1.25;
+        let back = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(back.curves[Property::Pitch.index()].curve_type, CurveType::Bend);
+        assert!((back.curves[Property::Pitch.index()].points[1].bend + 1.25).abs() < 1e-6);
+        // Projects saved before the field existed load as bezier.
+        let old = r#"{
+            "version": 1, "bpm": 120.0, "bars": 4,
+            "curves": [], "regions": [], "events": []
+        }"#;
+        let old = Project::from_json(old).unwrap();
+        assert_eq!(old.curves[0].curve_type, CurveType::Bezier);
+        assert_eq!(old.curves[0].points[0].bend, 0.0);
     }
 
     #[test]
