@@ -58,6 +58,9 @@ pub struct App {
     text_focus: bool,
     /// Segment index while left-dragging the curve body to bend it.
     curve_drag: Option<usize>,
+    /// Unsnapped time position while dragging a node or a split, so grid snap
+    /// rounds the shown position instead of eating small mouse steps.
+    drag_raw_x: Option<f32>,
 }
 
 impl App {
@@ -92,6 +95,7 @@ impl App {
             pending_undo: None,
             text_focus: false,
             curve_drag: None,
+            drag_raw_x: None,
         };
         if let Some(e) = &app.audio.error {
             app.status = format!("{} (audio output unavailable: {e})", app.status);
@@ -596,6 +600,7 @@ impl App {
                     self.redo_stack.clear();
                     self.pending_undo = None;
                     self.curve_drag = None;
+                    self.drag_raw_x = None;
                     self.last_snapshot = self.project.clone();
                     self.status = format!("Loaded project from {path}");
                 }
@@ -1573,6 +1578,7 @@ impl App {
         let painter = ui.painter_at(plot.expand(2.0));
         let splits = self.active_splits().clone();
         let bars = self.scope_bars();
+        let span = self.view_span();
         let editing = true;
         let split_color = Color32::from_rgb(255, 96, 96);
         let mut remove: Option<usize> = None;
@@ -1592,6 +1598,9 @@ impl App {
                 Sense::hover()
             };
             let resp = ui.interact(strip, ui.id().with(("split", i)), sense);
+            if editing && resp.drag_started_by(egui::PointerButton::Primary) {
+                self.drag_raw_x = Some(s.x);
+            }
             if editing && resp.dragged_by(egui::PointerButton::Primary) {
                 let d = resp.drag_delta();
                 let lo = if i > 0 { splits[i - 1].x } else { 0.0 };
@@ -1600,8 +1609,9 @@ impl App {
                 } else {
                     1.0
                 };
-                let mut nx =
-                    (s.x + d.x / plot.width() * self.view_span()).clamp(lo + 1e-4, hi - 1e-4);
+                let raw = self.drag_raw_x.get_or_insert(s.x);
+                *raw = (*raw + d.x / plot.width() * span).clamp(lo + 1e-4, hi - 1e-4);
+                let mut nx = *raw;
                 if self.snap {
                     let step = 0.25 / bars;
                     nx = ((nx / step).round() * step).clamp(lo + 1e-4, hi - 1e-4);
@@ -1611,6 +1621,9 @@ impl App {
                     sm.x = nx;
                 }
                 self.status = format!("Split {} at bar {:.2}.", i + 1, nx * bars + 1.0);
+            }
+            if editing && resp.drag_stopped_by(egui::PointerButton::Primary) {
+                self.drag_raw_x = None;
             }
             if editing && resp.clicked_by(egui::PointerButton::Middle) {
                 remove = Some(i);
@@ -1731,24 +1744,34 @@ impl App {
 
             let pr = Rect::from_center_size(ppos, Vec2::splat(18.0));
             let resp = ui.interact(pr, ui.id().with(("pt", i)), Sense::click_and_drag());
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                self.drag_raw_x = Some(curve.points[i].x);
+            }
             if resp.dragged_by(egui::PointerButton::Primary) {
                 self.selected = Some(i);
                 let d = resp.drag_delta();
-                curve.points[i].x =
-                    (curve.points[i].x + d.x / plot.width() * span).clamp(0.0, 1.0);
-                curve.points[i].y =
-                    (curve.points[i].y + d.y / plot.height()).clamp(0.0, 1.0);
+                let raw = self.drag_raw_x.get_or_insert(curve.points[i].x);
+                *raw = (*raw + d.x / plot.width() * span).clamp(0.0, 1.0);
+                let mut nx = *raw;
                 if self.snap && !resp.dragged_by(egui::PointerButton::Secondary) {
                     let step = 1.0 / (bars * 8.0);
-                    curve.points[i].x = (curve.points[i].x / step).round() * step;
+                    nx = (nx / step).round() * step;
                 }
                 if i == 0 {
-                    curve.points[i].x = 0.0;
+                    nx = 0.0;
+                    *raw = 0.0;
                 }
                 if i + 1 == n {
-                    curve.points[i].x = 1.0;
+                    nx = 1.0;
+                    *raw = 1.0;
                 }
+                curve.points[i].x = nx.clamp(0.0, 1.0);
+                curve.points[i].y =
+                    (curve.points[i].y + d.y / plot.height()).clamp(0.0, 1.0);
                 changed = true;
+            }
+            if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                self.drag_raw_x = None;
             }
             if resp.clicked() {
                 self.selected = Some(i);
