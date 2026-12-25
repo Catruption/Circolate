@@ -1640,50 +1640,65 @@ impl App {
                     },
                 ),
             );
-            // Slice name above the slice. Each letter is placed separately and
-            // offset upward from the curve below it, so the name follows the curve.
+            // Slice span: a dashed line above the slice, from this split to the
+            // next split, shows that both splits bound one slice. The name sits
+            // above that line in a readable size.
             let next_x = splits
                 .get(i + 1)
-                .map(|n| self.norm_to_pos(plot, n.x, 0.0).x)
-                .unwrap_or(plot.right());
+                .map(|n| self.norm_to_pos(plot, n.x, 0.0).x);
             let left = x.max(plot.left());
-            let right = next_x.min(plot.right());
+            let right = next_x.unwrap_or(plot.right()).min(plot.right());
             let name = if s.is_silence() {
                 "silence".to_owned()
             } else {
                 s.instrument.clone()
             };
-            let font = egui::FontId::proportional(11.0);
-            let label_color = lerp_color(slice_color, white, 0.3);
-            let char_w: Vec<f32> = name
-                .chars()
-                .map(|ch| {
-                    ui.fonts(|f| {
-                        f.layout_no_wrap(ch.to_string(), font.clone(), label_color)
-                            .size()
-                            .x
-                    })
-                })
-                .collect();
-            let gap = 0.7_f32;
-            let total: f32 = char_w.iter().sum::<f32>()
-                + gap * name.chars().count().saturating_sub(1) as f32;
-            if total + 10.0 <= right - left || selected {
-                let mut cx = (left + right) * 0.5 - total * 0.5;
-                for (ch, w) in name.chars().zip(char_w) {
-                    let norm_x = ((cx + w * 0.5 - plot.left()) / plot.width()).clamp(0.0, 1.0);
-                    let curve_y = self
+            let font = egui::FontId::proportional(14.0);
+            let label_color = lerp_color(slice_color, white, 0.45);
+            let text_w = ui
+                .fonts(|f| f.layout_no_wrap(name.clone(), font.clone(), label_color).size().x);
+            if right - left > 4.0 {
+                // Highest point of the curve inside this slice.
+                let step = 4.0_f32;
+                let mut peak_y = plot.bottom();
+                let mut sx = left;
+                while sx <= right + 0.5 {
+                    let norm_x = ((sx - plot.left()) / plot.width()).clamp(0.0, 1.0);
+                    let cy = self
                         .norm_to_pos(plot, norm_x, curve.eval(norm_x, bars).clamp(0.0, 1.0))
                         .y;
-                    let y = (curve_y - 6.0).clamp(plot.top() + 11.0, plot.bottom() - 2.0);
+                    peak_y = peak_y.min(cy);
+                    sx += step;
+                }
+                let line_y = (peak_y - 18.0).clamp(plot.top() + 18.0, plot.bottom() - 4.0);
+                if next_x.is_some() {
+                    draw_dashed_polyline(
+                        &painter,
+                        &[Pos2::new(left, line_y), Pos2::new(right, line_y)],
+                        Stroke::new(
+                            1.5_f32,
+                            Color32::from_rgba_unmultiplied(
+                                slice_color.r(),
+                                slice_color.g(),
+                                slice_color.b(),
+                                220,
+                            ),
+                        ),
+                    );
+                }
+                if text_w + 8.0 <= right - left || selected {
+                    let mut tx = (left + right) * 0.5;
+                    tx = tx.clamp(
+                        plot.left() + text_w * 0.5 + 2.0,
+                        plot.right() - text_w * 0.5 - 2.0,
+                    );
                     painter.text(
-                        Pos2::new(cx + w * 0.5, y),
+                        Pos2::new(tx, line_y - 4.0),
                         egui::Align2::CENTER_BOTTOM,
-                        ch.to_string(),
-                        font.clone(),
+                        name,
+                        font,
                         label_color,
                     );
-                    cx += w + gap;
                 }
             }
         }
