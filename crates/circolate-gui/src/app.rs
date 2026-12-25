@@ -29,6 +29,7 @@ pub struct App {
     selected: Option<usize>,
     selected_instance: Option<usize>,
     selected_section: Option<usize>,
+    selected_split: Option<usize>,
     /// Transport speed: 0 = paused, positive = forward, negative = reverse.
     /// Magnitude is the speed multiplier (1, 4, 16), same as the player.
     speed: i64,
@@ -74,6 +75,7 @@ impl App {
             selected: Some(2),
             selected_instance: None,
             selected_section: None,
+            selected_split: None,
             speed: 0,
             last_dir: None,
             playhead_t: 0.0,
@@ -210,18 +212,27 @@ impl App {
         let left = avail.left() + 62.0;
         let right = avail.right() - 24.0;
         let top = avail.top() + 84.0;
-        let bottom = avail.bottom() - 88.0;
+        let bottom = avail.bottom() - 32.0;
         Rect::from_min_max(
             Pos2::new(left, top),
             Pos2::new(right, bottom.max(top + 120.0)),
         )
     }
 
-    fn region_strip_rect(&self, plot: Rect, avail: Rect) -> Rect {
-        Rect::from_min_max(
-            Pos2::new(plot.left(), plot.bottom() + 38.0),
-            Pos2::new(plot.right(), (plot.bottom() + 78.0).min(avail.bottom() - 6.0)),
-        )
+    /// Instrument name and time range of the slice that holds normalized x.
+    fn slice_at(&self, x: f32) -> (String, f32, f32) {
+        let splits = self.active_splits();
+        let mut instrument = String::new();
+        let mut start = 0.0;
+        let mut end = 1.0;
+        for (i, s) in splits.iter().enumerate() {
+            if s.x <= x + 1e-6 {
+                instrument = s.instrument.clone();
+                start = s.x;
+                end = splits.get(i + 1).map(|n| n.x).unwrap_or(1.0);
+            }
+        }
+        (instrument, start, end)
     }
 
     fn view_span(&self) -> f32 {
@@ -601,6 +612,7 @@ impl App {
                     self.pending_undo = None;
                     self.curve_drag = None;
                     self.drag_raw_x = None;
+                    self.selected_split = None;
                     self.last_snapshot = self.project.clone();
                     self.status = format!("Loaded project from {path}");
                 }
@@ -1473,101 +1485,41 @@ impl App {
         }
     }
 
-    fn draw_regions(&mut self, ui: &mut egui::Ui, plot: Rect, avail: Rect) {
-        if !matches!(self.scope, Scope::Shape) {
+    /// Active curve drawn per slice: solid in the instrument colour, or dashed
+    /// white for silence. The shape runs through silence, it is only not played.
+    fn draw_sliced_curve(&self, painter: &egui::Painter, plot: Rect, curve: &Curve, bars: f32) {
+        let splits = self.active_splits().clone();
+        if splits.is_empty() {
+            let samples = self.curve_polyline(plot, curve);
+            let [r, g, b] = self.active_property.rgb();
+            painter.add(egui::Shape::line(
+                samples,
+                Stroke::new(2.5_f32, Color32::from_rgb(r, g, b)),
+            ));
             return;
         }
-        let strip = self.region_strip_rect(plot, avail);
-        let painter = ui.painter_at(Rect::from_min_max(
-            Pos2::new(strip.left() - 4.0, strip.top() - 18.0),
-            Pos2::new(strip.right() + 4.0, strip.bottom() + 4.0),
-        ));
-        let editing = true;
-        painter.text(
-            Pos2::new(strip.left(), strip.top() - 16.0),
-            egui::Align2::LEFT_TOP,
-            if editing {
-                "source regions: click cycles the source, right-click toggles retrigger; the shape keeps going underneath"
-            } else {
-                "source regions (shape continues underneath)"
-            },
-            egui::FontId::proportional(10.0),
-            Color32::from_rgb(150, 163, 174),
-        );
-
-        let mut clicked: Option<usize> = None;
-        let mut toggled: Option<usize> = None;
-        let bars = self.project.bars.max(1) as f32;
-        for (i, r) in self.project.regions.iter().enumerate() {
-            let x0 = self.norm_to_x(plot, r.start_bar / bars).max(plot.left());
-            let x1 = self.norm_to_x(plot, r.end_bar / bars).min(plot.right());
-            if x1 - x0 < 2.0 {
+        for (i, s) in splits.iter().enumerate() {
+            let x0 = s.x;
+            let x1 = splits.get(i + 1).map(|n| n.x).unwrap_or(1.0);
+            if x1 <= x0 + 1e-5 {
                 continue;
             }
-            let rect = Rect::from_min_max(
-                Pos2::new(x0 + 1.0, strip.top()),
-                Pos2::new(x1 - 1.0, strip.bottom()),
-            );
-            let sense = if editing { Sense::click() } else { Sense::hover() };
-            let resp = ui.interact(rect, ui.id().with(("region", i)), sense);
-            if resp.clicked() {
-                clicked = Some(i);
+            let n = (((x1 - x0) * 420.0).ceil() as usize).max(2);
+            let mut pts = Vec::with_capacity(n + 1);
+            for k in 0..=n {
+                let x = x0 + (x1 - x0) * (k as f32 / n as f32);
+                let y = curve.eval(x, bars).clamp(0.0, 1.0);
+                pts.push(self.norm_to_pos(plot, x, y));
             }
-            if editing && resp.secondary_clicked() {
-                toggled = Some(i);
-            }
-            let fill = if resp.hovered() {
-                let c = region_color(r.kind);
-                Color32::from_rgba_unmultiplied(
-                    c.r(),
-                    c.g(),
-                    c.b(),
-                    (c.a() as u16 + 25).min(255) as u8,
-                )
-            } else {
-                region_color(r.kind)
-            };
-            painter.rect_filled(rect, 4.0, fill);
-            painter.rect_stroke(
-                rect,
-                4.0,
-                Stroke::new(1.0_f32, region_stroke(r.kind)),
-            );
-            painter.text(
-                Pos2::new(rect.left() + 8.0, rect.top() + 7.0),
-                egui::Align2::LEFT_TOP,
-                r.kind.name(),
-                egui::FontId::proportional(12.0),
-                Color32::from_rgb(220, 228, 234),
-            );
-            painter.text(
-                Pos2::new(rect.left() + 8.0, rect.top() + 24.0),
-                egui::Align2::LEFT_TOP,
-                format!(
-                    "bars {}-{} · {}",
-                    r.start_bar as usize + 1,
-                    r.end_bar as usize + 1,
-                    if r.retrigger { "retrigger" } else { "continue" }
-                ),
-                egui::FontId::proportional(10.0),
-                Color32::from_rgb(150, 163, 174),
-            );
-        }
-
-        if let Some(i) = clicked {
-            if let Some(r) = self.project.regions.get_mut(i) {
-                r.kind = r.kind.cycle();
-                self.status = format!("Region {}: {}", i + 1, r.kind.name());
-            }
-        }
-        if let Some(i) = toggled {
-            if let Some(r) = self.project.regions.get_mut(i) {
-                r.retrigger = !r.retrigger;
-                self.status = format!(
-                    "Region {} boundary: {}",
-                    i + 1,
-                    if r.retrigger { "retrigger voice" } else { "continue voice" }
+            if s.is_silence() {
+                draw_dashed_polyline(
+                    painter,
+                    &pts,
+                    Stroke::new(2.0_f32, Color32::from_rgb(240, 243, 246)),
                 );
+            } else {
+                let color = instrument_color(&s.instrument);
+                painter.add(egui::Shape::line(pts, Stroke::new(2.5_f32, color)));
             }
         }
     }
@@ -1575,40 +1527,42 @@ impl App {
     // ── drawing: splits ────────────────────────────────────────────────
 
     fn draw_splits(&mut self, ui: &mut egui::Ui, plot: Rect) {
-        let painter = ui.painter_at(plot.expand(2.0));
+        let painter = ui.painter_at(plot.expand(8.0));
         let splits = self.active_splits().clone();
         let bars = self.scope_bars();
         let span = self.view_span();
-        let editing = true;
-        let split_color = Color32::from_rgb(255, 96, 96);
+        let white = Color32::from_rgb(240, 243, 246);
         let mut remove: Option<usize> = None;
+        if let Some(sel) = self.selected_split {
+            if sel >= splits.len() {
+                self.selected_split = None;
+            }
+        }
         for (i, s) in splits.iter().enumerate() {
             let x = self.norm_to_pos(plot, s.x, 0.0).x;
-            if x < plot.left() - 8.0 || x > plot.right() + 8.0 {
+            if x < plot.left() - 12.0 || x > plot.right() + 12.0 {
                 continue;
             }
-            // Grab strip: left-drag moves the split, middle click removes it.
+            let slice_color = instrument_color(&s.instrument);
+            // Grab strip: left-drag moves the split, left click selects it,
+            // middle click removes it.
             let strip = Rect::from_min_max(
                 Pos2::new(x - 6.0, plot.top()),
                 Pos2::new(x + 6.0, plot.bottom()),
             );
-            let sense = if editing {
-                Sense::click_and_drag()
-            } else {
-                Sense::hover()
-            };
-            let resp = ui.interact(strip, ui.id().with(("split", i)), sense);
-            if editing && resp.drag_started_by(egui::PointerButton::Primary) {
-                self.drag_raw_x = Some(s.x);
-            }
-            if editing && resp.dragged_by(egui::PointerButton::Primary) {
-                let d = resp.drag_delta();
-                let lo = if i > 0 { splits[i - 1].x } else { 0.0 };
-                let hi = if i + 1 < splits.len() {
-                    splits[i + 1].x
+            let resp = ui.interact(strip, ui.id().with(("split", i)), Sense::click_and_drag());
+            let selected = self.selected_split == Some(i);
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                if i == 0 {
+                    self.status = "The first split stays at the start of the pattern.".to_owned();
                 } else {
-                    1.0
-                };
+                    self.drag_raw_x = Some(s.x);
+                }
+            }
+            if resp.dragged_by(egui::PointerButton::Primary) && i > 0 {
+                let d = resp.drag_delta();
+                let lo = splits[i - 1].x;
+                let hi = splits.get(i + 1).map(|n| n.x).unwrap_or(1.0);
                 let raw = self.drag_raw_x.get_or_insert(s.x);
                 *raw = (*raw + d.x / plot.width() * span).clamp(lo + 1e-4, hi - 1e-4);
                 let mut nx = *raw;
@@ -1622,34 +1576,83 @@ impl App {
                 }
                 self.status = format!("Split {} at bar {:.2}.", i + 1, nx * bars + 1.0);
             }
-            if editing && resp.drag_stopped_by(egui::PointerButton::Primary) {
+            if resp.drag_stopped_by(egui::PointerButton::Primary) {
                 self.drag_raw_x = None;
             }
-            if editing && resp.clicked_by(egui::PointerButton::Middle) {
-                remove = Some(i);
+            if resp.clicked() {
+                self.selected_split = Some(i);
+                self.status = if s.is_silence() {
+                    format!("Split {} at bar {:.2}: silence.", i + 1, s.x * bars + 1.0)
+                } else {
+                    format!("Split {} at bar {:.2}: {}.", i + 1, s.x * bars + 1.0, s.instrument)
+                };
+            }
+            if resp.clicked_by(egui::PointerButton::Middle) {
+                if i == 0 {
+                    self.status = "The first split stays at the start of the pattern.".to_owned();
+                } else {
+                    remove = Some(i);
+                }
             }
             let hovered = resp.hovered();
-            let color = if hovered {
-                Color32::from_rgb(255, 150, 150)
-            } else {
-                split_color
-            };
+            // White split line, fading into the instrument colour at the header.
             painter.line_segment(
                 [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
-                Stroke::new(if hovered { 2.5_f32 } else { 1.5_f32 }, color),
+                Stroke::new(
+                    if hovered || selected { 2.0_f32 } else { 1.3_f32 },
+                    Color32::from_rgba_unmultiplied(
+                        white.r(),
+                        white.g(),
+                        white.b(),
+                        if hovered || selected { 235 } else { 170 },
+                    ),
+                ),
             );
-            // Grab handle tab near the top of the line.
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(x, plot.top() + 10.0), Vec2::new(10.0, 14.0)),
-                2.0,
-                color,
+            let fade_h = 84.0_f32.min(plot.height() * 0.4);
+            let steps = 12;
+            for k in 0..steps {
+                let t0 = k as f32 / steps as f32;
+                let t1 = (k + 1) as f32 / steps as f32;
+                let c = lerp_color(slice_color, white, (t0 + t1) * 0.5);
+                painter.line_segment(
+                    [
+                        Pos2::new(x, plot.top() + t0 * fade_h),
+                        Pos2::new(x, plot.top() + t1 * fade_h),
+                    ],
+                    Stroke::new(1.8_f32, c),
+                );
+            }
+            // Coloured node on the split line: the owner of the slice that starts here.
+            let handle_pos = Pos2::new(x, plot.top() + 10.0);
+            painter.circle_filled(handle_pos, 5.5, slice_color);
+            painter.circle_stroke(
+                handle_pos,
+                if selected { 7.0 } else { 5.5 },
+                Stroke::new(
+                    if selected { 2.0_f32 } else { 1.5_f32 },
+                    if selected {
+                        Color32::from_rgb(255, 235, 170)
+                    } else {
+                        white
+                    },
+                ),
             );
+            let label = if s.is_silence() {
+                "silence".to_owned()
+            } else {
+                s.instrument.clone()
+            };
+            let label = if i == 0 {
+                format!("{label}  bar {:.2}", s.x * bars + 1.0)
+            } else {
+                label
+            };
             painter.text(
-                Pos2::new(x + 5.0, plot.bottom() - 22.0),
+                Pos2::new(x + 9.0, plot.top() + 4.0),
                 egui::Align2::LEFT_TOP,
-                format!("split {} · bar {:.2}", i + 1, s.x * bars + 1.0),
+                label,
                 egui::FontId::proportional(10.0),
-                color,
+                lerp_color(slice_color, white, 0.35),
             );
         }
         if let Some(i) = remove {
@@ -1658,6 +1661,7 @@ impl App {
                 let x = splits.remove(i).x;
                 self.status = format!("Removed split at bar {:.2}.", x * bars + 1.0);
             }
+            self.selected_split = None;
         }
     }
 
@@ -1709,8 +1713,15 @@ impl App {
             ));
             draw_resonance_glow(&painter, &cutoff_samples, &curve, bars, 1.0);
         } else {
-            let samples = self.curve_polyline(plot, &curve);
-            draw_property_shape(&painter, plot, active, &samples, 1.0);
+            if active == Property::Pan {
+                let mid = plot.center().y;
+                let [r, g, b] = active.rgb();
+                painter.line_segment(
+                    [Pos2::new(plot.left(), mid), Pos2::new(plot.right(), mid)],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(r, g, b, 70)),
+                );
+            }
+            self.draw_sliced_curve(&painter, plot, &curve, bars);
         }
 
         // Procedural cycle preview (when not baked into points).
@@ -1731,7 +1742,6 @@ impl App {
         }
 
         let n = curve.points.len();
-        let handle_color = Color32::from_rgb(255, 191, 105);
         let mut changed = false;
         let mut remove_node: Option<usize> = None;
         for i in 0..n {
@@ -1779,14 +1789,20 @@ impl App {
             if resp.secondary_clicked() {
                 remove_node = Some(i);
             }
-            let [r, g, b] = active.rgb();
-            let color = if selected {
-                Color32::from_rgb(235, 248, 255)
-            } else {
-                Color32::from_rgb(r, g, b)
-            };
-            painter.circle_filled(ppos, 6.5, color);
-            painter.circle_stroke(ppos, 6.5, Stroke::new(1.5_f32, Color32::from_rgb(20, 28, 34)));
+            let node_r = if selected { 7.0_f32 } else { 6.0_f32 };
+            painter.circle_filled(ppos, node_r, Color32::from_rgb(248, 250, 252));
+            painter.circle_stroke(
+                ppos,
+                node_r,
+                Stroke::new(
+                    if selected { 2.0_f32 } else { 1.5_f32 },
+                    if selected {
+                        Color32::from_rgb(255, 235, 170)
+                    } else {
+                        Color32::from_rgb(20, 28, 34)
+                    },
+                ),
+            );
         }
 
         // One grip per segment at the arc's middle; drag it up/down to set the
@@ -1827,10 +1843,16 @@ impl App {
                 );
                 changed = true;
             }
+            let (inst, _, _) = self.slice_at((a.x + b.x) * 0.5);
+            let base = instrument_color(&inst);
             let color = if seg_selected || resp.hovered() {
-                Color32::from_rgb(255, 235, 190)
+                Color32::from_rgb(
+                    (base.r() as u16 + 50).min(255) as u8,
+                    (base.g() as u16 + 50).min(255) as u8,
+                    (base.b() as u16 + 50).min(255) as u8,
+                )
             } else {
-                handle_color
+                base
             };
             painter.add(egui::Shape::convex_polygon(
                 vec![
@@ -1902,10 +1924,10 @@ impl App {
         }
         let painter = ui.painter_at(Rect::from_min_max(
             Pos2::new(plot.left() - 10.0, plot.top() - 2.0),
-            Pos2::new(plot.right() + 10.0, plot.bottom() + 76.0),
+            Pos2::new(plot.right() + 10.0, plot.bottom() + 20.0),
         ));
         painter.line_segment(
-            [Pos2::new(x, plot.top() + 2.0), Pos2::new(x, plot.bottom() + 72.0)],
+            [Pos2::new(x, plot.top() + 2.0), Pos2::new(x, plot.bottom() + 16.0)],
             Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 220, 120, 180)),
         );
         let tri = vec![
@@ -2046,15 +2068,16 @@ impl App {
 
     /// Create a split at normalized x in the current pattern (or song shape).
     fn commit_split(&mut self, x: f32) {
-        let x = x.clamp(0.0, 1.0);
+        let x = x.clamp(0.001, 0.999);
         let bars = self.scope_bars();
         if self.active_splits().iter().any(|s| (s.x - x).abs() < 0.004) {
             self.status = "A split already exists there.".to_owned();
             return;
         }
         let splits = self.active_splits_mut();
-        splits.push(Split { x });
+        splits.push(Split { x, instrument: "piano".to_owned(), retrigger: true });
         splits.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+        self.selected_split = splits.iter().position(|s| (s.x - x).abs() < 1e-6);
         self.status = format!("Added split at bar {:.2}.", x * bars + 1.0);
     }
 
@@ -2383,7 +2406,7 @@ impl App {
         self.inspector_shape(ui);
 
         ui.separator();
-        ui.small("Notes: instruments get lanes/regions; song-wide things belong on the measure event strip. Halotext import/export is still a next step.");
+        ui.small("Notes: splits own the slices and their instruments; song-wide things belong on the measure event strip. Halotext import/export is still a next step.");
     }
 
     fn inspector_shape(&mut self, ui: &mut egui::Ui) {
@@ -2925,49 +2948,53 @@ impl App {
             }
 
             ui.separator();
-            ui.label("Source regions (what realizes the shape; the shape keeps going)");
-            if ui.button("+ Region").clicked() {
-                let start = (self.playhead_t * self.project.bars as f32 * 4.0).floor() / 4.0;
-                let end = (start + 1.0).min(self.project.bars as f32).max(start + 0.25);
-                self.project.regions.push(Region {
-                    start_bar: start,
-                    end_bar: end,
-                    kind: RegionKind::Instrument,
-                    retrigger: true,
-                });
-                self.status = "Added region at the playhead.".to_owned();
+            ui.label("Splits / instruments (each split owns the slice that starts at it)");
+            ui.small("Empty instrument = silence (dashed white). The first split stays at the start.");
+            if ui.button("+ Split at playhead").clicked() {
+                let x = self.playhead_t.clamp(0.01, 0.99);
+                self.commit_split(x);
             }
-            let mut remove_region: Option<usize> = None;
-            for (i, r) in self.project.regions.iter_mut().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("#{}", i + 1));
-                    egui::ComboBox::from_id_source(("region_kind", i))
-                        .selected_text(r.kind.name())
-                        .show_ui(ui, |ui| {
-                            for k in RegionKind::ALL {
-                                ui.selectable_value(&mut r.kind, k, k.name());
-                            }
-                        });
-                    ui.add(
-                        egui::DragValue::new(&mut r.start_bar)
-                            .clamp_range(0.0..=max_bar)
-                            .speed(0.05)
-                            .prefix("from "),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut r.end_bar)
-                            .clamp_range(0.0..=max_bar)
-                            .speed(0.05)
-                            .prefix("to "),
-                    );
-                    ui.checkbox(&mut r.retrigger, "retrigger");
-                    if ui.small_button("x").clicked() {
-                        remove_region = Some(i);
-                    }
-                });
+            let mut remove_split: Option<usize> = None;
+            let mut split_focus = false;
+            let split_bars = self.scope_bars();
+            let split_count = self.active_splits().len();
+            for i in 0..split_count {
+                let selected = self.selected_split == Some(i);
+                let mut select = false;
+                {
+                    let splits = self.active_splits_mut();
+                    let s = &mut splits[i];
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .selectable_label(selected, format!("bar {:.2}", s.x * split_bars + 1.0))
+                            .clicked()
+                        {
+                            select = true;
+                        }
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut s.instrument)
+                                .desired_width(84.0)
+                                .hint_text("silence"),
+                        );
+                        if resp.has_focus() {
+                            split_focus = true;
+                        }
+                        ui.checkbox(&mut s.retrigger, "retrigger");
+                        if i > 0 && ui.small_button("x").clicked() {
+                            remove_split = Some(i);
+                        }
+                    });
+                }
+                if select {
+                    self.selected_split = Some(i);
+                }
             }
-            if let Some(i) = remove_region {
-                self.project.regions.remove(i);
+            if split_focus {
+                self.text_focus = true;
+            }
+            if let Some(i) = remove_split {
+                self.active_splits_mut().remove(i);
+                self.selected_split = None;
             }
         }
     }
@@ -3007,19 +3034,64 @@ fn override_f32(
     }
 }
 
-fn region_color(kind: RegionKind) -> Color32 {
-    match kind {
-        RegionKind::Instrument => Color32::from_rgba_unmultiplied(127, 183, 216, 55),
-        RegionKind::Sample => Color32::from_rgba_unmultiplied(184, 242, 138, 50),
-        RegionKind::Silence => Color32::from_rgba_unmultiplied(138, 148, 158, 35),
+/// Stable colour for an instrument name. Silence (empty name) is white.
+fn instrument_color(name: &str) -> Color32 {
+    const PALETTE: [[u8; 3]; 8] = [
+        [127, 183, 216],
+        [184, 242, 138],
+        [255, 195, 110],
+        [210, 160, 255],
+        [255, 140, 170],
+        [110, 230, 220],
+        [255, 230, 120],
+        [255, 150, 100],
+    ];
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Color32::from_rgb(240, 243, 246);
     }
+    let mut h: u32 = 2166136261;
+    for b in trimmed.to_ascii_lowercase().bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    let [r, g, b] = PALETTE[(h as usize) % PALETTE.len()];
+    Color32::from_rgb(r, g, b)
 }
 
-fn region_stroke(kind: RegionKind) -> Color32 {
-    match kind {
-        RegionKind::Instrument => Color32::from_rgb(127, 183, 216),
-        RegionKind::Sample => Color32::from_rgb(184, 242, 138),
-        RegionKind::Silence => Color32::from_rgb(138, 148, 158),
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// Dashed polyline: fixed dash and gap length in pixels along the path.
+fn draw_dashed_polyline(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
+    const DASH: f32 = 8.0;
+    const GAP: f32 = 6.0;
+    let mut draw_on = true;
+    let mut remain = DASH;
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let seg = b - a;
+        let len = seg.length();
+        if len < 1e-6 {
+            continue;
+        }
+        let dir = seg / len;
+        let mut pos = 0.0;
+        while pos < len - 1e-4 {
+            let step = remain.min(len - pos);
+            if draw_on {
+                painter.line_segment([a + dir * pos, a + dir * (pos + step)], stroke);
+            }
+            pos += step;
+            remain -= step;
+            if remain <= 1e-4 {
+                draw_on = !draw_on;
+                remain = if draw_on { DASH } else { GAP };
+            }
+        }
     }
 }
 
@@ -3200,7 +3272,7 @@ impl eframe::App for App {
                 if ui.button("+").on_hover_text("Zoom in").clicked() {
                     self.zoom_at(focus, 0.8);
                 }
-                if ui.button("Fit").on_hover_text("Show the whole scope (Home)").clicked() {
+                if ui.button("Fit").on_hover_text("Show the whole scope (0)").clicked() {
                     self.fit_view();
                 }
                 if ui
@@ -3252,7 +3324,6 @@ impl eframe::App for App {
             self.handle_canvas_input(ui, plot);
             self.draw_instances(ui, plot);
             self.draw_event_strip(ui, plot);
-            self.draw_regions(ui, plot, avail);
             self.draw_curves(ui, plot);
             self.draw_splits(ui, plot);
             self.draw_playhead(ui, plot);

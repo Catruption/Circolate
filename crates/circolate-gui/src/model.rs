@@ -307,30 +307,6 @@ pub enum RegionKind {
     Silence,
 }
 
-impl RegionKind {
-    pub const ALL: [RegionKind; 3] = [
-        RegionKind::Instrument,
-        RegionKind::Sample,
-        RegionKind::Silence,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            RegionKind::Instrument => "instrument: piano",
-            RegionKind::Sample => "sample: pluck",
-            RegionKind::Silence => "silence (shape keeps going)",
-        }
-    }
-
-    pub fn cycle(self) -> Self {
-        match self {
-            RegionKind::Instrument => RegionKind::Sample,
-            RegionKind::Sample => RegionKind::Silence,
-            RegionKind::Silence => RegionKind::Instrument,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Region {
     pub start_bar: f32,
@@ -368,6 +344,22 @@ pub struct Section {
 pub struct Split {
     /// Time of the cut, normalized 0..1 within the pattern or song shape.
     pub x: f32,
+    /// Instrument that plays the slice starting at this split. Empty = silence.
+    #[serde(default = "default_split_instrument")]
+    pub instrument: String,
+    /// Boundary behaviour: true = retrigger the voice, false = continue it.
+    #[serde(default = "default_true")]
+    pub retrigger: bool,
+}
+
+impl Split {
+    pub fn is_silence(&self) -> bool {
+        self.instrument.trim().is_empty()
+    }
+}
+
+fn default_split_instrument() -> String {
+    "piano".to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -389,7 +381,11 @@ impl Pattern {
             length_bars: length_bars.max(1.0),
             curves: default_curves(),
             cycles: default_cycles(),
-            splits: Vec::new(),
+            splits: vec![Split {
+                x: 0.0,
+                instrument: default_split_instrument(),
+                retrigger: true,
+            }],
         }
     }
 }
@@ -561,7 +557,10 @@ impl Default for Project {
             ],
             4.0,
         );
-        pattern_a.splits = vec![Split { x: 0.5 }];
+        pattern_a.splits = vec![
+            Split { x: 0.0, instrument: "piano".to_owned(), retrigger: true },
+            Split { x: 0.5, instrument: "pluck".to_owned(), retrigger: true },
+        ];
 
         let mut pattern_b = Pattern::new("pattern B", 4.0);
         pattern_b.curves[Property::Pitch.index()] = contour(
@@ -598,7 +597,12 @@ impl Default for Project {
                 Section { name: "loop B".to_owned(), start_bar: 5.0, end_bar: 8.0, loop_block: true },
             ],
             patterns: vec![pattern_a, pattern_b],
-            splits: vec![Split { x: 0.25 }, Split { x: 0.625 }],
+            splits: vec![
+                Split { x: 0.0, instrument: "piano".to_owned(), retrigger: true },
+                Split { x: 0.25, instrument: "piano".to_owned(), retrigger: true },
+                Split { x: 0.5, instrument: String::new(), retrigger: false },
+                Split { x: 0.625, instrument: "pluck".to_owned(), retrigger: true },
+            ],
             instances: vec![
                 Instance {
                     pattern: 0,
@@ -702,6 +706,7 @@ impl Project {
 }
 
 /// Keep splits finite, inside 0..1, sorted, and without near-duplicates.
+/// The first split is the fixed start of the first slice, so it always sits at 0.
 fn normalize_splits(splits: &mut Vec<Split>) {
     for s in splits.iter_mut() {
         if !s.x.is_finite() {
@@ -711,6 +716,17 @@ fn normalize_splits(splits: &mut Vec<Split>) {
     }
     splits.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
     splits.dedup_by(|a, b| (a.x - b.x).abs() < 1e-4);
+    match splits.first_mut() {
+        Some(first) if first.x <= 1e-4 => first.x = 0.0,
+        _ => splits.insert(
+            0,
+            Split {
+                x: 0.0,
+                instrument: default_split_instrument(),
+                retrigger: true,
+            },
+        ),
+    }
 }
 
 fn normalize_curves(curves: &mut Vec<Curve>, cycles: &mut Vec<Cycle>) {
@@ -976,6 +992,34 @@ mod tests {
         assert_eq!(old.curves.len(), PROPERTY_COUNT);
         assert_eq!(old.curves[0].points.len(), 2);
         assert_eq!(old.curves[0].points[0].bend, 0.0);
+    }
+
+    #[test]
+    fn split_start_is_inserted_and_instruments_round_trip() {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&Project::default().to_json().unwrap()).unwrap();
+        // Old split without instrument fields: gets the default instrument.
+        v["splits"] = serde_json::json!([{"x": 0.5}]);
+        let old = Project::from_json(&v.to_string()).unwrap();
+        assert_eq!(old.splits.len(), 2);
+        assert_eq!(old.splits[0].x, 0.0);
+        assert_eq!(old.splits[0].instrument, "piano");
+        assert_eq!(old.splits[1].x, 0.5);
+        assert_eq!(old.splits[1].instrument, "piano");
+        assert!(old.splits[1].retrigger);
+        // Start split is inserted when the file has none at 0.
+        v["splits"] = serde_json::json!([{"x": 0.5, "instrument": "", "retrigger": false}]);
+        let mut p = Project::from_json(&v.to_string()).unwrap();
+        assert_eq!(p.splits.len(), 2);
+        assert_eq!(p.splits[0].x, 0.0);
+        assert_eq!(p.splits[0].instrument, "piano");
+        assert!(p.splits[0].retrigger);
+        assert_eq!(p.splits[1].x, 0.5);
+        assert!(p.splits[1].is_silence());
+        assert!(!p.splits[1].retrigger);
+        p.splits.push(Split { x: 0.75, instrument: "pluck".to_owned(), retrigger: true });
+        let back = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(back.splits, p.splits);
     }
 
     #[test]
