@@ -1532,6 +1532,7 @@ impl App {
         let bars = self.scope_bars();
         let span = self.view_span();
         let white = Color32::from_rgb(240, 243, 246);
+        let curve = self.active_curves()[self.active_property.index()].clone();
         let mut remove: Option<usize> = None;
         if let Some(sel) = self.selected_split {
             if sel >= splits.len() {
@@ -1544,11 +1545,17 @@ impl App {
                 continue;
             }
             let slice_color = instrument_color(&s.instrument);
+            // The split marker sits on the curve at split time: a short vertical
+            // line above the curve, with the header node on top of the line.
+            let y_norm = curve.eval(s.x, bars).clamp(0.0, 1.0);
+            let curve_y = self.norm_to_pos(plot, s.x, y_norm).y;
+            let marker_bottom = (curve_y - 8.0).max(plot.top() + 2.0);
+            let marker_top = (marker_bottom - 30.0).max(plot.top() + 2.0);
             // Grab strip: left-drag moves the split, left click selects it,
             // middle click removes it.
             let strip = Rect::from_min_max(
-                Pos2::new(x - 6.0, plot.top()),
-                Pos2::new(x + 6.0, plot.bottom()),
+                Pos2::new(x - 6.0, marker_top - 8.0),
+                Pos2::new(x + 6.0, marker_bottom + 6.0),
             );
             let resp = ui.interact(strip, ui.id().with(("split", i)), Sense::click_and_drag());
             let selected = self.selected_split == Some(i);
@@ -1595,35 +1602,31 @@ impl App {
                 }
             }
             let hovered = resp.hovered();
-            // White split line, fading into the instrument colour at the header.
-            painter.line_segment(
-                [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
-                Stroke::new(
-                    if hovered || selected { 2.0_f32 } else { 1.3_f32 },
-                    Color32::from_rgba_unmultiplied(
-                        white.r(),
-                        white.g(),
-                        white.b(),
-                        if hovered || selected { 235 } else { 170 },
-                    ),
-                ),
-            );
-            let fade_h = 84.0_f32.min(plot.height() * 0.4);
-            let steps = 12;
+            // Short split line: white at the curve, fading to the instrument
+            // colour at the header. It stops above the curve so it never clips it.
+            let steps = 8;
             for k in 0..steps {
                 let t0 = k as f32 / steps as f32;
                 let t1 = (k + 1) as f32 / steps as f32;
+                // t = 0 at the header (instrument colour), t = 1 at the curve (white).
                 let c = lerp_color(slice_color, white, (t0 + t1) * 0.5);
                 painter.line_segment(
                     [
-                        Pos2::new(x, plot.top() + t0 * fade_h),
-                        Pos2::new(x, plot.top() + t1 * fade_h),
+                        Pos2::new(x, marker_top + t0 * (marker_bottom - marker_top)),
+                        Pos2::new(x, marker_top + t1 * (marker_bottom - marker_top)),
                     ],
-                    Stroke::new(1.8_f32, c),
+                    Stroke::new(
+                        if hovered || selected { 2.0_f32 } else { 1.6_f32 },
+                        if hovered || selected {
+                            c
+                        } else {
+                            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 225)
+                        },
+                    ),
                 );
             }
-            // Coloured node on the split line: the owner of the slice that starts here.
-            let handle_pos = Pos2::new(x, plot.top() + 10.0);
+            // Coloured node on top of the line: the owner of the slice that starts here.
+            let handle_pos = Pos2::new(x, marker_top);
             painter.circle_filled(handle_pos, 5.5, slice_color);
             painter.circle_stroke(
                 handle_pos,
@@ -1648,7 +1651,7 @@ impl App {
                 label
             };
             painter.text(
-                Pos2::new(x + 9.0, plot.top() + 4.0),
+                Pos2::new(x + 9.0, marker_top - 5.0),
                 egui::Align2::LEFT_TOP,
                 label,
                 egui::FontId::proportional(10.0),
