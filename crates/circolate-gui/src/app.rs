@@ -62,6 +62,8 @@ pub struct App {
     /// Unsnapped time position while dragging a node or a split, so grid snap
     /// rounds the shown position instead of eating small mouse steps.
     drag_raw_x: Option<f32>,
+    /// Unsnapped left-split time while dragging a slice's middle node.
+    slice_drag_raw: Option<f32>,
 }
 
 impl App {
@@ -98,6 +100,7 @@ impl App {
             text_focus: false,
             curve_drag: None,
             drag_raw_x: None,
+            slice_drag_raw: None,
         };
         if let Some(e) = &app.audio.error {
             app.status = format!("{} (audio output unavailable: {e})", app.status);
@@ -612,6 +615,7 @@ impl App {
                     self.pending_undo = None;
                     self.curve_drag = None;
                     self.drag_raw_x = None;
+                    self.slice_drag_raw = None;
                     self.selected_split = None;
                     self.last_snapshot = self.project.clone();
                     self.status = format!("Loaded project from {path}");
@@ -1527,12 +1531,16 @@ impl App {
     // ── drawing: splits ────────────────────────────────────────────────
 
     fn draw_splits(&mut self, ui: &mut egui::Ui, plot: Rect) {
-        let painter = ui.painter_at(plot.expand(8.0));
+        let painter = ui.painter_at(plot.expand(14.0));
         let splits = self.active_splits().clone();
         let bars = self.scope_bars();
         let span = self.view_span();
         let white = Color32::from_rgb(240, 243, 246);
         let curve = self.active_curves()[self.active_property.index()].clone();
+        // Split line shape: the edge node sits this far above the curve, and the
+        // line ends this far below the curve.
+        const HANDLE_LIFT: f32 = 28.0;
+        const TICK_DROP: f32 = 8.0;
         let mut remove: Option<usize> = None;
         if let Some(sel) = self.selected_split {
             if sel >= splits.len() {
@@ -1545,17 +1553,17 @@ impl App {
                 continue;
             }
             let slice_color = instrument_color(&s.instrument);
-            // The split marker sits on the curve at split time: a short vertical
-            // line above the curve, with the header node on top of the line.
+            // Split marker: a short vertical line that crosses the curve, a little
+            // below it and farther above it. The edge node sits on top of the line.
             let y_norm = curve.eval(s.x, bars).clamp(0.0, 1.0);
             let curve_y = self.norm_to_pos(plot, s.x, y_norm).y;
-            let marker_bottom = (curve_y - 8.0).max(plot.top() + 2.0);
-            let marker_top = (marker_bottom - 30.0).max(plot.top() + 2.0);
+            let marker_top = (curve_y - HANDLE_LIFT).max(plot.top() + 4.0);
+            let marker_bottom = (curve_y + TICK_DROP).min(plot.bottom() - 2.0);
             // Grab strip: left-drag moves the split, left click selects it,
             // middle click removes it.
             let strip = Rect::from_min_max(
                 Pos2::new(x - 6.0, marker_top - 8.0),
-                Pos2::new(x + 6.0, marker_bottom + 6.0),
+                Pos2::new(x + 6.0, marker_bottom + 4.0),
             );
             let resp = ui.interact(strip, ui.id().with(("split", i)), Sense::click_and_drag());
             let selected = self.selected_split == Some(i);
@@ -1603,7 +1611,7 @@ impl App {
             }
             let hovered = resp.hovered();
             // Short split line: white at the curve, fading to the instrument
-            // colour at the header. It stops above the curve so it never clips it.
+            // colour at the edge node on top. It crosses the curve a little.
             let steps = 8;
             for k in 0..steps {
                 let t0 = k as f32 / steps as f32;
@@ -1640,14 +1648,10 @@ impl App {
                     },
                 ),
             );
-            // Slice span: a dashed line above the slice, from this split to the
-            // next split, shows that both splits bound one slice. The name sits
-            // above that line in a readable size.
-            let next_x = splits
-                .get(i + 1)
-                .map(|n| self.norm_to_pos(plot, n.x, 0.0).x);
-            let left = x.max(plot.left());
-            let right = next_x.unwrap_or(plot.right()).min(plot.right());
+            // The edge node connects to the next split's edge node with a dotted
+            // line that follows the curve. The two splits bound one slice. A middle
+            // node on that line shifts the whole slice; the name (header) sits
+            // above the middle node.
             let name = if s.is_silence() {
                 "silence".to_owned()
             } else {
@@ -1655,50 +1659,167 @@ impl App {
             };
             let font = egui::FontId::proportional(14.0);
             let label_color = lerp_color(slice_color, white, 0.45);
-            let text_w = ui
-                .fonts(|f| f.layout_no_wrap(name.clone(), font.clone(), label_color).size().x);
-            if right - left > 4.0 {
-                // Highest point of the curve inside this slice.
-                let step = 4.0_f32;
-                let mut peak_y = plot.bottom();
-                let mut sx = left;
-                while sx <= right + 0.5 {
-                    let norm_x = ((sx - plot.left()) / plot.width()).clamp(0.0, 1.0);
+            if let Some(next_split) = splits.get(i + 1) {
+                let next_x = self.norm_to_pos(plot, next_split.x, 0.0).x;
+                let y_at = |sx: f32| -> f32 {
+                    let xn = ((sx - plot.left()) / plot.width()).clamp(0.0, 1.0);
                     let cy = self
-                        .norm_to_pos(plot, norm_x, curve.eval(norm_x, bars).clamp(0.0, 1.0))
+                        .norm_to_pos(plot, xn, curve.eval(xn, bars).clamp(0.0, 1.0))
                         .y;
-                    peak_y = peak_y.min(cy);
-                    sx += step;
-                }
-                let line_y = (peak_y - 18.0).clamp(plot.top() + 18.0, plot.bottom() - 4.0);
-                if next_x.is_some() {
-                    draw_dashed_polyline(
+                    (cy - HANDLE_LIFT).max(plot.top() + 4.0)
+                };
+                let x0 = x.max(plot.left() - 4.0);
+                let x1 = next_x.min(plot.right() + 4.0);
+                if x1 - x0 > 2.0 {
+                    let n = (((x1 - x0) / 6.0).ceil() as usize).clamp(2, 400);
+                    let mut dots = Vec::with_capacity(n + 1);
+                    for k in 0..=n {
+                        let sx = x0 + (x1 - x0) * (k as f32 / n as f32);
+                        dots.push(Pos2::new(sx, y_at(sx)));
+                    }
+                    draw_dotted_polyline(
                         &painter,
-                        &[Pos2::new(left, line_y), Pos2::new(right, line_y)],
+                        &dots,
                         Stroke::new(
-                            1.5_f32,
+                            2.0_f32,
                             Color32::from_rgba_unmultiplied(
                                 slice_color.r(),
                                 slice_color.g(),
                                 slice_color.b(),
-                                220,
+                                230,
                             ),
                         ),
                     );
                 }
-                if text_w + 8.0 <= right - left || selected {
-                    let mut tx = (left + right) * 0.5;
-                    tx = tx.clamp(
+                // Middle node: drag shifts both splits of this slice together.
+                let mid_x = (x + next_x) * 0.5;
+                let mid_y = y_at(mid_x);
+                let mid_pos = Pos2::new(mid_x, mid_y);
+                let mid_rect = Rect::from_center_size(mid_pos, Vec2::splat(18.0));
+                let mid_resp = ui.interact(
+                    mid_rect,
+                    ui.id().with(("slice_mid", i)),
+                    Sense::click_and_drag(),
+                );
+                let slice_selected = self.selected_split == Some(i);
+                if mid_resp.drag_started_by(egui::PointerButton::Primary) {
+                    if i == 0 {
+                        self.status = "The first split stays at the start. Drag the edge nodes to resize this slice.".to_owned();
+                        self.slice_drag_raw = None;
+                    } else {
+                        self.slice_drag_raw = Some(s.x);
+                    }
+                }
+                if mid_resp.dragged_by(egui::PointerButton::Primary)
+                    && i > 0
+                    && self.slice_drag_raw.is_some()
+                {
+                    let d = mid_resp.drag_delta();
+                    let width = splits[i + 1].x - splits[i].x;
+                    let lo = splits[i - 1].x + 1e-4;
+                    let hi = splits.get(i + 2).map(|n| n.x).unwrap_or(1.0);
+                    let max_left = (hi - width - 1e-4).max(lo);
+                    let raw = self.slice_drag_raw.get_or_insert(splits[i].x);
+                    *raw = (*raw + d.x / plot.width() * span).clamp(lo, max_left);
+                    let mut nx = *raw;
+                    if self.snap {
+                        let step = 0.25 / bars;
+                        nx = ((nx / step).round() * step).clamp(lo, max_left);
+                    }
+                    let splits_mut = self.active_splits_mut();
+                    if i + 1 < splits_mut.len() {
+                        splits_mut[i].x = nx;
+                        splits_mut[i + 1].x = (nx + width).min(1.0);
+                    }
+                    self.selected_split = Some(i);
+                    self.status = format!(
+                        "Slice {} moved to bar {:.2}.",
+                        i + 1,
+                        nx * bars + 1.0
+                    );
+                }
+                if mid_resp.drag_stopped_by(egui::PointerButton::Primary) {
+                    self.slice_drag_raw = None;
+                }
+                if mid_resp.clicked() {
+                    self.selected_split = Some(i);
+                    self.status = if s.is_silence() {
+                        format!("Slice {}: silence (bar {:.2}).", i + 1, s.x * bars + 1.0)
+                    } else {
+                        format!(
+                            "Slice {}: {} (bar {:.2}).",
+                            i + 1,
+                            s.instrument,
+                            s.x * bars + 1.0
+                        )
+                    };
+                }
+                let mid_hot = mid_resp.hovered() || mid_resp.dragged();
+                let mr = if mid_hot || slice_selected { 6.0_f32 } else { 4.6_f32 };
+                painter.circle_filled(mid_pos, mr, slice_color);
+                painter.circle_stroke(
+                    mid_pos,
+                    mr,
+                    Stroke::new(
+                        if mid_hot || slice_selected { 2.0_f32 } else { 1.3_f32 },
+                        if slice_selected {
+                            Color32::from_rgb(255, 235, 170)
+                        } else {
+                            white
+                        },
+                    ),
+                );
+                // Header above the middle node.
+                let text_w = ui.fonts(|f| {
+                    f.layout_no_wrap(name.clone(), font.clone(), label_color)
+                        .size()
+                        .x
+                });
+                let slice_left = x.max(plot.left());
+                let slice_right = next_x.min(plot.right());
+                if text_w + 8.0 <= slice_right - slice_left || slice_selected {
+                    let tx = mid_x.clamp(
                         plot.left() + text_w * 0.5 + 2.0,
                         plot.right() - text_w * 0.5 - 2.0,
                     );
                     painter.text(
-                        Pos2::new(tx, line_y - 4.0),
+                        Pos2::new(tx, mid_y - 11.0),
                         egui::Align2::CENTER_BOTTOM,
                         name,
                         font,
                         label_color,
                     );
+                }
+            } else {
+                // Last slice (open to the end): name above the curve, no nodes.
+                let left = x.max(plot.left());
+                let right = plot.right();
+                if right - left > 20.0 {
+                    let mid_x = (left + right) * 0.5;
+                    let xn = ((mid_x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+                    let mid_y = (self
+                        .norm_to_pos(plot, xn, curve.eval(xn, bars).clamp(0.0, 1.0))
+                        .y
+                        - HANDLE_LIFT)
+                        .max(plot.top() + 16.0);
+                    let text_w = ui.fonts(|f| {
+                        f.layout_no_wrap(name.clone(), font.clone(), label_color)
+                            .size()
+                            .x
+                    });
+                    if text_w + 8.0 <= right - left || selected {
+                        let tx = mid_x.clamp(
+                            plot.left() + text_w * 0.5 + 2.0,
+                            plot.right() - text_w * 0.5 - 2.0,
+                        );
+                        painter.text(
+                            Pos2::new(tx, mid_y),
+                            egui::Align2::CENTER_BOTTOM,
+                            name,
+                            font,
+                            label_color,
+                        );
+                    }
                 }
             }
         }
@@ -3116,10 +3237,23 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 
 /// Dashed polyline: fixed dash and gap length in pixels along the path.
 fn draw_dashed_polyline(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
-    const DASH: f32 = 8.0;
-    const GAP: f32 = 6.0;
+    draw_dashed_polyline_with(painter, pts, stroke, 8.0, 6.0);
+}
+
+/// Dotted line: short dots with a larger gap, used for slice spans.
+fn draw_dotted_polyline(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
+    draw_dashed_polyline_with(painter, pts, stroke, 2.5, 5.0);
+}
+
+fn draw_dashed_polyline_with(
+    painter: &egui::Painter,
+    pts: &[Pos2],
+    stroke: Stroke,
+    dash: f32,
+    gap: f32,
+) {
     let mut draw_on = true;
-    let mut remain = DASH;
+    let mut remain = dash;
     for w in pts.windows(2) {
         let (a, b) = (w[0], w[1]);
         let seg = b - a;
@@ -3138,7 +3272,7 @@ fn draw_dashed_polyline(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
             remain -= step;
             if remain <= 1e-4 {
                 draw_on = !draw_on;
-                remain = if draw_on { DASH } else { GAP };
+                remain = if draw_on { dash } else { gap };
             }
         }
     }
