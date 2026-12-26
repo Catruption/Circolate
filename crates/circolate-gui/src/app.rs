@@ -12,6 +12,31 @@ enum Scope {
     Pattern(usize),
 }
 
+/// Selected row in the left instrument tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TreeSel {
+    Instrument(String),
+    Track(usize),
+    Pattern(usize),
+}
+
+/// Actions from the tree rows and their right-click menus. They run after the
+/// tree is drawn, so the tree never changes while it is being painted.
+enum TreeAction {
+    Select(TreeSel),
+    Plug(String),
+    NewTrack(String),
+    NewPattern(usize),
+    OpenPattern(usize),
+    DuplicatePattern(usize),
+    DeletePattern(usize),
+    DeleteTrack(usize),
+    DeleteInstrument(String),
+}
+
+/// Names offered by the "Plug instrument into project" popup. The real plugin
+/// scan is not wired into the GUI yet.
+const PLUG_INSTRUMENTS: &[&str] = &["default", "piano", "pluck", "3xOsc", "Sytrus", "Sampler"];
 pub struct App {
     project: Project,
     scope: Scope,
@@ -54,6 +79,8 @@ pub struct App {
     drag_raw_x: Option<f32>,
     /// Unsnapped left-split time while dragging a slice's middle node.
     slice_drag_raw: Option<f32>,
+    /// Selected row in the left instrument tree.
+    tree_sel: Option<TreeSel>,
 }
 
 impl App {
@@ -91,6 +118,7 @@ impl App {
             curve_drag: None,
             drag_raw_x: None,
             slice_drag_raw: None,
+            tree_sel: None,
         };
         if let Some(e) = &app.audio.error {
             app.status = format!("{} (audio output unavailable: {e})", app.status);
@@ -633,6 +661,7 @@ impl App {
                     self.drag_raw_x = None;
                     self.slice_drag_raw = None;
                     self.selected_split = None;
+                    self.tree_sel = None;
                     self.last_snapshot = self.project.clone();
                     self.status = format!("Loaded project from {path}");
                 }
@@ -878,6 +907,19 @@ impl App {
                 inst.pattern -= 1;
             }
         }
+        for track in &mut self.project.tracks {
+            track.patterns.retain(|&p| p != i);
+            for p in &mut track.patterns {
+                if *p > i {
+                    *p -= 1;
+                }
+            }
+        }
+        self.tree_sel = match self.tree_sel.clone() {
+            Some(TreeSel::Pattern(k)) if k == i => None,
+            Some(TreeSel::Pattern(k)) if k > i => Some(TreeSel::Pattern(k - 1)),
+            other => other,
+        };
         let removed_instances = before - self.project.instances.len();
         self.scope = Scope::Shape;
         self.selected = None;
@@ -886,6 +928,149 @@ impl App {
         self.status = format!(
             "Deleted pattern '{name}' ({removed_instances} instance(s) removed)."
         );
+    }
+
+    // ── instrument tree actions ────────────────────────────────────────
+
+    fn open_pattern(&mut self, pi: usize) {
+        if pi >= self.project.patterns.len() {
+            return;
+        }
+        self.tree_sel = Some(TreeSel::Pattern(pi));
+        self.scope = Scope::Pattern(pi);
+        self.selected = None;
+        self.selected_split = None;
+        self.selected_section = None;
+        self.fit_view();
+        let name = self.project.patterns[pi].name.clone();
+        self.status = format!("Editing pattern {name}.");
+    }
+
+    fn create_track(&mut self, instrument: &str) {
+        if !self
+            .project
+            .instruments
+            .iter()
+            .any(|i| i.name == instrument)
+        {
+            self.project.instruments.push(Instrument {
+                name: instrument.to_owned(),
+            });
+        }
+        let n = self
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.instrument == instrument)
+            .count()
+            + 1;
+        let name = format!("Track {n}");
+        self.project.tracks.push(Track {
+            name: name.clone(),
+            instrument: instrument.to_owned(),
+            patterns: Vec::new(),
+        });
+        let ti = self.project.tracks.len() - 1;
+        self.tree_sel = Some(TreeSel::Track(ti));
+        self.status = format!(
+            "Created {name} on {instrument}. Add a pattern with the blank pattern row."
+        );
+    }
+
+    fn create_pattern(&mut self, ti: usize) {
+        let Some(track) = self.project.tracks.get(ti).cloned() else {
+            return;
+        };
+        let n = track.patterns.len() + 1;
+        let name = format!("Pattern {n}");
+        let mut pat = Pattern::new(name.clone(), 4.0);
+        pat.splits = vec![Split {
+            x: 0.0,
+            instrument: track.instrument.clone(),
+            retrigger: true,
+        }];
+        let pi = self.project.patterns.len();
+        self.project.patterns.push(pat);
+        if let Some(t) = self.project.tracks.get_mut(ti) {
+            t.patterns.push(pi);
+        }
+        self.open_pattern(pi);
+        self.status = format!("Added {name} to {}.", track.name);
+    }
+
+    fn apply_tree_action(&mut self, action: TreeAction) {
+        match action {
+            TreeAction::Select(sel) => match sel {
+                TreeSel::Pattern(pi) => self.open_pattern(pi),
+                other => self.tree_sel = Some(other),
+            },
+            TreeAction::Plug(name) => {
+                if !self.project.instruments.iter().any(|i| i.name == name) {
+                    self.project.instruments.push(Instrument {
+                        name: name.clone(),
+                    });
+                }
+                self.tree_sel = Some(TreeSel::Instrument(name.clone()));
+                self.status = format!(
+                    "Plugged in instrument '{name}'. Right-click it to create a track."
+                );
+            }
+            TreeAction::NewTrack(inst) => self.create_track(&inst),
+            TreeAction::NewPattern(ti) => self.create_pattern(ti),
+            TreeAction::OpenPattern(pi) => self.open_pattern(pi),
+            TreeAction::DuplicatePattern(pi) => {
+                if let Some(pat) = self.project.patterns.get(pi).cloned() {
+                    let mut copy = pat;
+                    copy.name = format!("{} copy", copy.name);
+                    let ni = self.project.patterns.len();
+                    self.project.patterns.push(copy);
+                    if let Some(ti) =
+                        self.project.tracks.iter().position(|t| t.patterns.contains(&pi))
+                    {
+                        let slots = &mut self.project.tracks[ti].patterns;
+                        let pos = slots
+                            .iter()
+                            .position(|&p| p == pi)
+                            .unwrap_or(slots.len().saturating_sub(1));
+                        slots.insert(pos + 1, ni);
+                    }
+                    self.open_pattern(ni);
+                    self.status = "Duplicated pattern.".to_owned();
+                }
+            }
+            TreeAction::DeletePattern(pi) => self.delete_pattern(pi),
+            TreeAction::DeleteTrack(ti) => {
+                if ti < self.project.tracks.len() {
+                    let tr = self.project.tracks.remove(ti);
+                    match self.tree_sel.clone() {
+                        Some(TreeSel::Track(k)) if k == ti => {
+                            self.tree_sel = Some(TreeSel::Instrument(tr.instrument.clone()));
+                        }
+                        Some(TreeSel::Track(k)) if k > ti => {
+                            self.tree_sel = Some(TreeSel::Track(k - 1));
+                        }
+                        _ => {}
+                    }
+                    self.status = format!(
+                        "Deleted track '{}'. Its patterns stay in the project.",
+                        tr.name
+                    );
+                }
+            }
+            TreeAction::DeleteInstrument(name) => {
+                if self.project.tracks.iter().any(|t| t.instrument == name) {
+                    self.status = format!(
+                        "Tracks still use '{name}'. Delete those tracks first."
+                    );
+                } else if let Some(ii) =
+                    self.project.instruments.iter().position(|i| i.name == name)
+                {
+                    self.project.instruments.remove(ii);
+                    self.tree_sel = None;
+                    self.status = format!("Removed instrument '{name}'.");
+                }
+            }
+        }
     }
 
     // ── undo / redo ────────────────────────────────────────────────────
@@ -907,6 +1092,16 @@ impl App {
         }
         if self.selected_section.is_some_and(|i| i >= self.project.sections.len()) {
             self.selected_section = None;
+        }
+        match &self.tree_sel {
+            Some(TreeSel::Track(ti)) if *ti >= self.project.tracks.len() => self.tree_sel = None,
+            Some(TreeSel::Pattern(pi)) if *pi >= self.project.patterns.len() => self.tree_sel = None,
+            Some(TreeSel::Instrument(n))
+                if !self.project.instruments.iter().any(|i| &i.name == n) =>
+            {
+                self.tree_sel = None;
+            }
+            _ => {}
         }
     }
 
@@ -2168,6 +2363,328 @@ impl App {
 
     // ── inspector ──────────────────────────────────────────────────────
 
+    fn instrument_tree(&mut self, ui: &mut egui::Ui) {
+        let mut actions: Vec<TreeAction> = Vec::new();
+        ui.horizontal(|ui| {
+            ui.strong("Instruments");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let menu = ui.menu_button("+", |ui| {
+                    ui.label(egui::RichText::new("Plug instrument into project").strong());
+                    ui.separator();
+                    let existing: Vec<String> =
+                        self.project.instruments.iter().map(|i| i.name.clone()).collect();
+                    for name in PLUG_INSTRUMENTS {
+                        let installed = existing.iter().any(|e| e == name);
+                        let btn = ui.add_enabled(!installed, egui::Button::new(*name));
+                        if btn
+                            .on_hover_text(if installed {
+                                "Already in the project"
+                            } else {
+                                "Plug in this instrument"
+                            })
+                            .clicked()
+                        {
+                            actions.push(TreeAction::Plug((*name).to_owned()));
+                            ui.close_menu();
+                        }
+                    }
+                    ui.separator();
+                    ui.small("Built-in names for now; the plugin scan is not wired yet.");
+                });
+                menu.response.on_hover_text("Plug instrument into project");
+            });
+        });
+        ui.separator();
+
+        if self.project.instruments.is_empty() {
+            ui.small("No instruments yet. Press + to plug one in.");
+        }
+        let instruments = self.project.instruments.clone();
+        let tracks = self.project.tracks.clone();
+        let patterns = self.project.patterns.clone();
+        let mut used_patterns: Vec<usize> = Vec::new();
+        for inst in &instruments {
+            let sel = matches!(&self.tree_sel, Some(TreeSel::Instrument(n)) if n == &inst.name);
+            let resp = ui.selectable_label(sel, format!("▾ {}", inst.name));
+            if resp.clicked() {
+                actions.push(TreeAction::Select(TreeSel::Instrument(inst.name.clone())));
+            }
+            resp.context_menu(|ui| {
+                if ui.button("Create new track").clicked() {
+                    actions.push(TreeAction::NewTrack(inst.name.clone()));
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("Remove from project").clicked() {
+                    actions.push(TreeAction::DeleteInstrument(inst.name.clone()));
+                    ui.close_menu();
+                }
+            });
+            let inst_tracks: Vec<usize> = tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.instrument == inst.name)
+                .map(|(i, _)| i)
+                .collect();
+            if inst_tracks.is_empty() {
+                ui.indent(("empty_inst", &inst.name), |ui| {
+                    ui.small("  no tracks");
+                });
+            }
+            for ti in inst_tracks {
+                let track = &tracks[ti];
+                ui.indent(("inst_tracks", &inst.name), |ui| {
+                    let sel_t = self.tree_sel == Some(TreeSel::Track(ti));
+                    let resp = ui.selectable_label(sel_t, format!("▾ {}", track.name));
+                    if resp.clicked() {
+                        actions.push(TreeAction::Select(TreeSel::Track(ti)));
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button("Create new pattern").clicked() {
+                            actions.push(TreeAction::NewPattern(ti));
+                            ui.close_menu();
+                        }
+                        if ui.button("Track properties").clicked() {
+                            actions.push(TreeAction::Select(TreeSel::Track(ti)));
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Delete track").clicked() {
+                            actions.push(TreeAction::DeleteTrack(ti));
+                            ui.close_menu();
+                        }
+                    });
+                    ui.indent(("track_patterns", ti), |ui| {
+                        for &pi in &track.patterns {
+                            used_patterns.push(pi);
+                            let pname = patterns
+                                .get(pi)
+                                .map(|p| p.name.clone())
+                                .unwrap_or_else(|| "?".to_owned());
+                            let sel_p = self.tree_sel == Some(TreeSel::Pattern(pi));
+                            let resp = ui.selectable_label(sel_p, format!("▾ {pname}"));
+                            if resp.clicked() {
+                                actions.push(TreeAction::OpenPattern(pi));
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Open in editor").clicked() {
+                                    actions.push(TreeAction::OpenPattern(pi));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Duplicate").clicked() {
+                                    actions.push(TreeAction::DuplicatePattern(pi));
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Delete").clicked() {
+                                    actions.push(TreeAction::DeletePattern(pi));
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                        let blank = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("+ blank pattern (loops last)").weak(),
+                            )
+                            .frame(false),
+                        );
+                        if blank
+                            .on_hover_text(
+                                "Click to add a pattern in the next slot. A blank slot loops the last pattern.",
+                            )
+                            .clicked()
+                        {
+                            actions.push(TreeAction::NewPattern(ti));
+                        }
+                    });
+                });
+            }
+        }
+
+        // Patterns that are not in any track (for example from older files).
+        let orphans: Vec<usize> = (0..patterns.len())
+            .filter(|pi| !used_patterns.contains(pi))
+            .collect();
+        if !orphans.is_empty() {
+            ui.separator();
+            ui.small("Patterns not in a track");
+            for pi in orphans {
+                let pname = &patterns[pi].name;
+                let sel_p = self.tree_sel == Some(TreeSel::Pattern(pi));
+                let resp = ui.selectable_label(sel_p, format!("▾ {pname}"));
+                if resp.clicked() {
+                    actions.push(TreeAction::OpenPattern(pi));
+                }
+                resp.context_menu(|ui| {
+                    if ui.button("Open in editor").clicked() {
+                        actions.push(TreeAction::OpenPattern(pi));
+                        ui.close_menu();
+                    }
+                    if ui.button("Duplicate").clicked() {
+                        actions.push(TreeAction::DuplicatePattern(pi));
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Delete").clicked() {
+                        actions.push(TreeAction::DeletePattern(pi));
+                        ui.close_menu();
+                    }
+                });
+            }
+        }
+
+        for action in actions {
+            self.apply_tree_action(action);
+        }
+    }
+
+    fn inspector_tree_selection(&mut self, ui: &mut egui::Ui) {
+        let Some(sel) = self.tree_sel.clone() else {
+            return;
+        };
+        match sel {
+            TreeSel::Instrument(name) => {
+                let Some(ii) = self
+                    .project
+                    .instruments
+                    .iter()
+                    .position(|i| i.name == name)
+                else {
+                    self.tree_sel = None;
+                    return;
+                };
+                ui.label("Instrument");
+                let mut rename: Option<String> = None;
+                ui.horizontal(|ui| {
+                    ui.label("name");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.project.instruments[ii].name)
+                            .desired_width(140.0),
+                    );
+                    if resp.has_focus() {
+                        self.text_focus = true;
+                    }
+                    if resp.changed() {
+                        let new = self.project.instruments[ii].name.trim().to_owned();
+                        if !new.is_empty() && new != name {
+                            rename = Some(new);
+                        }
+                    }
+                });
+                if let Some(new) = rename {
+                    if !self.project.instruments.iter().any(|i| i.name == new) {
+                        for t in &mut self.project.tracks {
+                            if t.instrument == name {
+                                t.instrument = new.clone();
+                            }
+                        }
+                        self.tree_sel = Some(TreeSel::Instrument(new.clone()));
+                        self.status = format!("Renamed instrument '{name}' to '{new}'.");
+                    } else {
+                        self.status = format!("Instrument '{new}' already exists.");
+                    }
+                }
+                let current = self.project.instruments[ii].name.clone();
+                let used = self
+                    .project
+                    .tracks
+                    .iter()
+                    .filter(|t| t.instrument == current)
+                    .count();
+                ui.small(format!("{used} track(s) use this instrument."));
+                ui.small(
+                    "Instrument settings (synth, sample, default chain) will live here once the host is wired.",
+                );
+                if ui.button("Create new track").clicked() {
+                    self.create_track(&current);
+                }
+            }
+            TreeSel::Track(ti) => {
+                if ti >= self.project.tracks.len() {
+                    self.tree_sel = None;
+                    return;
+                }
+                ui.label("Track");
+                ui.horizontal(|ui| {
+                    ui.label("name");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.project.tracks[ti].name)
+                            .desired_width(140.0),
+                    );
+                    if resp.has_focus() {
+                        self.text_focus = true;
+                    }
+                });
+                let mut changed_inst = false;
+                let inst_now = self.project.tracks[ti].instrument.clone();
+                let names: Vec<String> = self
+                    .project
+                    .instruments
+                    .iter()
+                    .map(|i| i.name.clone())
+                    .collect();
+                ui.horizontal(|ui| {
+                    ui.label("instrument");
+                    egui::ComboBox::from_id_source("track_instrument")
+                        .selected_text(inst_now.clone())
+                        .show_ui(ui, |ui| {
+                            for n in &names {
+                                if ui.selectable_label(n == &inst_now, n).clicked()
+                                    && n != &inst_now
+                                {
+                                    self.project.tracks[ti].instrument = n.clone();
+                                    changed_inst = true;
+                                }
+                            }
+                        });
+                });
+                if changed_inst {
+                    let now = self.project.tracks[ti].instrument.clone();
+                    self.status = format!("Track instrument set to '{now}'.");
+                }
+                ui.small("4/4. Track defaults and effect chain are copied into each new pattern.");
+                let slots: Vec<(usize, String)> = self.project.tracks[ti]
+                    .patterns
+                    .iter()
+                    .filter_map(|&pi| {
+                        self.project
+                            .patterns
+                            .get(pi)
+                            .map(|p| (pi, p.name.clone()))
+                    })
+                    .collect();
+                ui.label(format!("Patterns ({})", slots.len()));
+                for (pi, pname) in slots {
+                    if ui.selectable_label(false, format!("  {pname}")).clicked() {
+                        self.open_pattern(pi);
+                    }
+                }
+                if ui.button("+ Create new pattern").clicked() {
+                    self.create_pattern(ti);
+                }
+            }
+            TreeSel::Pattern(pi) => {
+                if pi >= self.project.patterns.len() {
+                    self.tree_sel = None;
+                    return;
+                }
+                ui.label("Pattern");
+                let place = self
+                    .project
+                    .tracks
+                    .iter()
+                    .find_map(|t| {
+                        t.patterns.iter().position(|&p| p == pi).map(|slot| {
+                            format!("{} / {} / slot {}", t.instrument, t.name, slot + 1)
+                        })
+                    })
+                    .unwrap_or_else(|| "not in a track".to_owned());
+                ui.small(place);
+                ui.small("Pattern settings are below under Edit scope.");
+            }
+        }
+    }
+
     fn inspector(&mut self, ui: &mut egui::Ui) {
         ui.heading("Inspector");
         ui.label("Left-drag nodes, curve (bend), or split handles; double-click curve adds a node. Right-click node removes it, right-click curve straightens it. Middle-click adds/removes a split; wheel between splits pushes the wall of that slice (Ctrl+wheel zooms). One active property at a time; defaults stay hidden until changed.");
@@ -2217,6 +2734,10 @@ impl App {
                 }
             }
         });
+        ui.separator();
+
+        // Selected tree item: instrument, track, or pattern settings.
+        self.inspector_tree_selection(ui);
         ui.separator();
 
         // Audio.
@@ -2378,6 +2899,7 @@ impl App {
                 .clicked()
             {
                 self.scope = Scope::Shape;
+                self.tree_sel = None;
                 self.selected = None;
                 self.selected_section = None;
                 self.fit_view();
@@ -2389,6 +2911,7 @@ impl App {
                     .clicked()
                 {
                     self.scope = Scope::Pattern(i);
+                    self.tree_sel = Some(TreeSel::Pattern(i));
                     self.selected = None;
                     self.selected_section = None;
                     self.fit_view();
@@ -3281,6 +3804,15 @@ impl eframe::App for App {
                 }
             });
         });
+
+        egui::SidePanel::left("instrument_tree")
+            .resizable(true)
+            .default_width(240.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.instrument_tree(ui);
+                });
+            });
 
         egui::SidePanel::right("inspector")
             .resizable(true)

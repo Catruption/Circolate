@@ -466,6 +466,23 @@ pub struct Instance {
     pub overrides: Overrides,
 }
 
+/// One instrument in the project tree. A track picks one of these.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Instrument {
+    pub name: String,
+}
+
+/// A track: one instrument with its own default settings and a list of
+/// pattern slots. A slot points at a pattern in `Project.patterns`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub name: String,
+    pub instrument: String,
+    /// Indices into `Project.patterns`, in slot order.
+    #[serde(default)]
+    pub patterns: Vec<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub version: u32,
@@ -483,6 +500,12 @@ pub struct Project {
     pub patterns: Vec<Pattern>,
     #[serde(default)]
     pub instances: Vec<Instance>,
+    /// Instruments in the project tree, in display order.
+    #[serde(default)]
+    pub instruments: Vec<Instrument>,
+    /// Tracks in the project tree, grouped under their instrument.
+    #[serde(default)]
+    pub tracks: Vec<Track>,
     /// Time cuts in the song shape.
     #[serde(default)]
     pub splits: Vec<Split>,
@@ -601,6 +624,22 @@ impl Default for Project {
                 Section { name: "loop B".to_owned(), start_bar: 5.0, end_bar: 8.0, loop_block: true },
             ],
             patterns: vec![pattern_a, pattern_b],
+            instruments: vec![
+                Instrument { name: "piano".to_owned() },
+                Instrument { name: "pluck".to_owned() },
+            ],
+            tracks: vec![
+                Track {
+                    name: "Track 1".to_owned(),
+                    instrument: "piano".to_owned(),
+                    patterns: vec![0],
+                },
+                Track {
+                    name: "Track 1".to_owned(),
+                    instrument: "pluck".to_owned(),
+                    patterns: vec![1],
+                },
+            ],
             splits: vec![
                 Split { x: 0.0, instrument: DEFAULT_INSTRUMENT.to_owned(), retrigger: true },
                 Split { x: 0.25, instrument: DEFAULT_INSTRUMENT.to_owned(), retrigger: true },
@@ -672,6 +711,42 @@ impl Project {
         }
         let pattern_count = self.patterns.len();
         self.instances.retain(|i| i.pattern < pattern_count);
+        // Instruments: keep names unique and non-empty.
+        let mut inst_names: Vec<String> = Vec::new();
+        self.instruments.retain(|i| {
+            let n = i.name.trim().to_owned();
+            if n.is_empty() || inst_names.contains(&n) {
+                false
+            } else {
+                inst_names.push(n);
+                true
+            }
+        });
+        // Tracks: valid pattern slots, and their instrument exists in the tree.
+        let instruments = &mut self.instruments;
+        for track in &mut self.tracks {
+            if track.name.trim().is_empty() {
+                track.name = "Track".to_owned();
+            }
+            if track.instrument.trim().is_empty() {
+                track.instrument = DEFAULT_INSTRUMENT.to_owned();
+            }
+            track.patterns.retain(|&p| p < pattern_count);
+            let mut seen = Vec::new();
+            track.patterns.retain(|p| {
+                if seen.contains(p) {
+                    false
+                } else {
+                    seen.push(*p);
+                    true
+                }
+            });
+            if !instruments.iter().any(|i| i.name == track.instrument) {
+                instruments.push(Instrument {
+                    name: track.instrument.clone(),
+                });
+            }
+        }
         for inst in &mut self.instances {
             if !inst.start_bar.is_finite() {
                 inst.start_bar = 0.0;
@@ -1050,5 +1125,32 @@ mod tests {
         assert_eq!(p.cycles.len(), PROPERTY_COUNT);
         assert!(p.sections.is_empty());
         assert!(p.instances.is_empty());
+        assert!(p.instruments.is_empty());
+        assert!(p.tracks.is_empty());
+    }
+
+    #[test]
+    fn tracks_and_instruments_round_trip_and_repair() {
+        let mut p = Project::default();
+        p.tracks.push(Track {
+            name: "Lead".to_owned(),
+            instrument: "3xOsc".to_owned(),
+            patterns: vec![1, 0, 1, 99],
+        });
+        let back = Project::from_json(&p.to_json().unwrap()).unwrap();
+        // A repaired file is stable on the next load.
+        let again = Project::from_json(&back.to_json().unwrap()).unwrap();
+        assert_eq!(again, back);
+        // Bad slot indices and duplicates are removed; the missing instrument is added.
+        let track = back.tracks.last().unwrap();
+        assert_eq!(track.patterns, vec![1, 0]);
+        assert!(back.instruments.iter().any(|i| i.name == "3xOsc"));
+        // Unknown pattern index in an old file is dropped.
+        let json = r#"{"version":1,"bpm":120.0,"bars":4,"curves":[],"regions":[],"events":[],
+            "tracks":[{"name":"T","instrument":"piano","patterns":[0,5]}],
+            "instruments":[{"name":"piano"},{"name":"piano"},{"name":""}]}"#;
+        let old = Project::from_json(json).unwrap();
+        assert_eq!(old.instruments.len(), 1);
+        assert!(old.tracks[0].patterns.is_empty());
     }
 }
