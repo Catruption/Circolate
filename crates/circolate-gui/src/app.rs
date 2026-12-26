@@ -350,6 +350,32 @@ impl App {
 
     // ── transport ──────────────────────────────────────────────────────
 
+    /// Tempo in effect at normalized time t, from the project's tempo events.
+    fn bpm_at(&self, t: f32) -> f32 {
+        let bar = t * self.scope_bars().max(1.0);
+        let mut bpm = self.project.bpm;
+        let mut best = f32::NEG_INFINITY;
+        for ev in &self.project.events {
+            if ev.bar <= bar + 1e-4 && ev.bar >= best {
+                best = ev.bar;
+                bpm = ev.bpm;
+            }
+        }
+        bpm.max(1.0)
+    }
+
+    /// Metronome pulse: (brightness 0..1 that fades after each beat, true on
+    /// beat 1 of the bar). Zero when paused.
+    fn beat_pulse(&self) -> (f32, bool) {
+        if self.speed == 0 {
+            return (0.0, false);
+        }
+        let beats = self.playhead_t * self.scope_bars().max(1.0) * 4.0;
+        let frac = beats - beats.floor();
+        let beat_in_bar = (beats.floor() as i64).rem_euclid(4);
+        ((1.0 - frac).powf(2.5), beat_in_bar == 0)
+    }
+
     fn total_seconds(&self) -> f32 {
         if let Some(a) = &self.loaded {
             return a.duration_s as f32;
@@ -947,9 +973,70 @@ impl App {
     fn draw_grid(&self, ui: &mut egui::Ui, plot: Rect, bars: usize) {
         let painter = ui.painter_at(plot.expand2(Vec2::new(70.0, 40.0)));
         let grid = Color32::from_rgb(42, 49, 56);
-        let bar = Color32::from_rgb(68, 78, 90);
+        let sub_col = Color32::from_rgb(33, 39, 45);
+        let beat_col = Color32::from_rgb(62, 72, 83);
+        let bar = Color32::from_rgb(96, 110, 126);
+        let ruler_bg = Color32::from_rgb(20, 24, 28);
         let text = Color32::from_rgb(150, 163, 174);
+        let ruler_text = Color32::from_rgb(205, 216, 226);
 
+        let bars = bars.max(1);
+        let bar_px = plot.width() / (bars as f32 * self.view_span());
+        let beat_px = bar_px / 4.0;
+        let ruler_top = plot.top() - 26.0;
+
+        // Measure bands: every other bar is a little lighter, and the bar under
+        // the playhead is warm, so measures are easy to count at a glance.
+        let cur_bar = (self.playhead_t * bars as f32).floor() as usize;
+        for b in 0..bars {
+            let x0 = self
+                .norm_to_x(plot, b as f32 / bars as f32)
+                .max(plot.left());
+            let x1 = self
+                .norm_to_x(plot, (b + 1) as f32 / bars as f32)
+                .min(plot.right());
+            if x1 <= x0 {
+                continue;
+            }
+            let fill = if b == cur_bar {
+                Some(Color32::from_rgba_unmultiplied(255, 220, 120, 12))
+            } else if b % 2 == 1 {
+                Some(Color32::from_rgba_unmultiplied(255, 255, 255, 8))
+            } else {
+                None
+            };
+            if let Some(c) = fill {
+                painter.rect_filled(
+                    Rect::from_min_max(Pos2::new(x0, plot.top()), Pos2::new(x1, plot.bottom())),
+                    0.0,
+                    c,
+                );
+            }
+        }
+
+        // 16th-note lines, only when they are far enough apart to read.
+        if beat_px >= 36.0 {
+            for b in 0..bars {
+                for beat in 0..4 {
+                    for sub in 1..4 {
+                        let t = (b as f32
+                            + beat as f32 / 4.0
+                            + sub as f32 / 16.0)
+                            / bars as f32;
+                        let x = self.norm_to_x(plot, t);
+                        if x < plot.left() || x > plot.right() {
+                            continue;
+                        }
+                        painter.line_segment(
+                            [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+                            Stroke::new(1.0_f32, sub_col),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Horizontal note lines.
         let note_names = ["C6", "B5", "A5", "G5", "F5", "E5", "D5", "C5", "C4"];
         for i in 0..=8 {
             let t = i as f32 / 8.0;
@@ -967,20 +1054,45 @@ impl App {
             );
         }
 
-        let bars = bars.max(1);
-        let bar_px = plot.width() / (bars as f32 * self.view_span());
-        let beat_px = bar_px / 4.0;
+        // Ruler strip above the plot: bar numbers, beat ticks, bar lines.
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(plot.left(), ruler_top),
+                Pos2::new(plot.right(), plot.top() - 1.0),
+            ),
+            0.0,
+            ruler_bg,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(plot.left(), plot.top() - 1.0),
+                Pos2::new(plot.right(), plot.top() - 1.0),
+            ],
+            Stroke::new(1.0_f32, bar),
+        );
         let mut last_label_x = f32::NEG_INFINITY;
         for b in 0..=bars {
             let x = self.norm_to_x(plot, b as f32 / bars as f32);
             if x < plot.left() - 1.0 || x > plot.right() + 1.0 {
                 continue;
             }
+            // Bar line runs through the ruler and the plot.
             painter.line_segment(
-                [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
-                Stroke::new(1.2_f32, bar),
+                [Pos2::new(x, ruler_top), Pos2::new(x, plot.bottom())],
+                Stroke::new(1.3_f32, bar),
             );
-            if x - last_label_x >= 18.0 {
+            if x - last_label_x >= 20.0 {
+                painter.text(
+                    Pos2::new(x + 4.0, ruler_top + 3.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{}", b + 1),
+                    egui::FontId::proportional(11.5),
+                    ruler_text,
+                );
+                last_label_x = x;
+            }
+            // Bottom labels stay as before for quick measure reading.
+            if x >= plot.left() && x <= plot.right() {
                 painter.text(
                     Pos2::new(x + 4.0, plot.bottom() + 4.0),
                     egui::Align2::LEFT_TOP,
@@ -988,7 +1100,6 @@ impl App {
                     egui::FontId::proportional(11.0),
                     text,
                 );
-                last_label_x = x;
             }
             if b < bars && beat_px >= 9.0 {
                 for beat in 1..4 {
@@ -997,9 +1108,15 @@ impl App {
                     if beat_x < plot.left() || beat_x > plot.right() {
                         continue;
                     }
+                    // Beat line: clearer than the grid, weaker than a bar line.
                     painter.line_segment(
                         [Pos2::new(beat_x, plot.top()), Pos2::new(beat_x, plot.bottom())],
-                        Stroke::new(1.0_f32, grid),
+                        Stroke::new(1.0_f32, beat_col),
+                    );
+                    // Beat tick on the ruler.
+                    painter.line_segment(
+                        [Pos2::new(beat_x, plot.top() - 8.0), Pos2::new(beat_x, plot.top() - 2.0)],
+                        Stroke::new(1.2_f32, beat_col),
                     );
                 }
             }
@@ -1685,26 +1802,92 @@ impl App {
             return;
         }
         let painter = ui.painter_at(Rect::from_min_max(
-            Pos2::new(plot.left() - 10.0, plot.top() - 2.0),
+            Pos2::new(plot.left() - 10.0, plot.top() - 30.0),
             Pos2::new(plot.right() + 10.0, plot.bottom() + 20.0),
         ));
+        let (pulse, downbeat) = self.beat_pulse();
+        let accent = if downbeat {
+            Color32::from_rgb(255, 214, 110)
+        } else {
+            Color32::from_rgb(255, 240, 200)
+        };
+        // Soft glow on the playhead line that grows on each beat, so the
+        // metronome is visible while the song plays.
+        if pulse > 0.01 {
+            painter.line_segment(
+                [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+                Stroke::new(
+                    6.0_f32 + 6.0 * pulse,
+                    Color32::from_rgba_unmultiplied(
+                        255,
+                        220,
+                        120,
+                        (26.0 + 44.0 * pulse) as u8,
+                    ),
+                ),
+            );
+        }
         painter.line_segment(
             [Pos2::new(x, plot.top() + 2.0), Pos2::new(x, plot.bottom() + 16.0)],
-            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 220, 120, 180)),
+            Stroke::new(
+                1.8_f32,
+                Color32::from_rgba_unmultiplied(255, 224, 130, (170.0 + 85.0 * pulse) as u8),
+            ),
         );
+        // Beat lamp on the ruler, brighter on beat 1.
+        if self.speed != 0 {
+            painter.circle_filled(
+                Pos2::new(x, plot.top() - 14.0),
+                9.0 + if downbeat { 6.0 * pulse } else { 4.0 * pulse },
+                Color32::from_rgba_unmultiplied(
+                    accent.r(),
+                    accent.g(),
+                    accent.b(),
+                    (20.0 + 120.0 * pulse) as u8,
+                ),
+            );
+        }
+        // Playhead pointer in the ruler.
+        let tip = plot.top() - 11.0;
+        let base = plot.top() - 24.0;
+        let half = 6.0 + 1.5 * pulse;
         let tri = vec![
-            Pos2::new(x - 7.0, plot.top() + 2.0),
-            Pos2::new(x + 7.0, plot.top() + 2.0),
-            Pos2::new(x, plot.top() + 13.0),
+            Pos2::new(x - half, base),
+            Pos2::new(x + half, base),
+            Pos2::new(x, tip),
         ];
         painter.add(egui::Shape::convex_polygon(
             tri,
-            Color32::from_rgb(255, 220, 120),
-            Stroke::NONE,
+            accent,
+            Stroke::new(1.0_f32, Color32::from_rgb(24, 28, 32)),
         ));
+        // Position tag beside the pointer ("3.2" = bar 3, beat 2).
+        let bars = self.scope_bars().max(1.0);
+        let bp = self.playhead_t * bars;
+        let bar_no = bp.floor() as usize + 1;
+        let beat_no = ((bp - bp.floor()) * 4.0).floor() as usize + 1;
+        let tag = format!("{bar_no}.{beat_no}");
+        let font = egui::FontId::proportional(10.0);
+        let tag_w = ui.fonts(|f| {
+            f.layout_no_wrap(tag.clone(), font.clone(), accent)
+                .size()
+                .x
+        });
+        let tx = if x + 12.0 + tag_w <= plot.right() {
+            x + 10.0
+        } else {
+            x - tag_w - 10.0
+        };
+        painter.text(
+            Pos2::new(tx, plot.top() - 25.0),
+            egui::Align2::LEFT_TOP,
+            tag,
+            font,
+            accent,
+        );
 
         let handle =
-            Rect::from_center_size(Pos2::new(x, plot.top() + 8.0), Vec2::new(18.0, 18.0));
+            Rect::from_center_size(Pos2::new(x, plot.top() - 14.0), Vec2::new(22.0, 26.0));
         let resp = ui.interact(handle, ui.id().with("playhead"), Sense::drag());
         if resp.dragged() {
             if let Some(pos) = resp.interact_pointer_pos() {
@@ -1744,7 +1927,13 @@ impl App {
             }
         }
 
-        let resp = ui.interact(plot, ui.id().with("canvas"), Sense::click_and_drag());
+        // The ruler above the plot is part of the canvas for clicks and drags,
+        // so a click on a bar number or a beat tick moves the playhead.
+        let canvas = Rect::from_min_max(
+            Pos2::new(plot.left(), plot.top() - 26.0),
+            plot.max,
+        );
+        let resp = ui.interact(canvas, ui.id().with("canvas"), Sense::click_and_drag());
         // Right click on a curve straightens that segment.
         if resp.secondary_clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
@@ -1765,6 +1954,9 @@ impl App {
         // Nodes, grips and split handles take their own drags first.
         if resp.drag_started_by(egui::PointerButton::Primary) {
             self.curve_drag = ui.input(|i| i.pointer.press_origin()).and_then(|origin| {
+                if origin.y < plot.top() {
+                    return None;
+                }
                 let prop = self.active_property;
                 let bars = self.scope_bars();
                 let curve = self.active_curves()[prop.index()].clone();
@@ -1808,11 +2000,16 @@ impl App {
         }
         if resp.double_clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
-                self.add_point_at(plot, pos);
+                if pos.y >= plot.top() {
+                    self.add_point_at(plot, pos);
+                } else {
+                    let t = self.x_to_norm(plot, pos.x);
+                    self.set_playhead(t);
+                }
             }
         } else if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
-                if (pos.y - plot.top()).abs() < 12.0 {
+                if pos.y <= plot.top() + 12.0 {
                     let t = self.x_to_norm(plot, pos.x);
                     self.set_playhead(t);
                     self.status = format!(
@@ -3019,6 +3216,39 @@ impl eframe::App for App {
                 ui.label(format!("scope: {}", self.scope_label()));
                 ui.separator();
                 ui.label(format!("property: {}", self.active_property.name()));
+                ui.separator();
+                {
+                    // Music readout: tempo, meter, length, and playhead position
+                    // with a beat lamp that pulses with the metronome.
+                    let bars = self.scope_bars().max(1.0);
+                    let bpm = self.bpm_at(self.playhead_t);
+                    let (pulse, downbeat) = self.beat_pulse();
+                    let lamp = if self.speed == 0 {
+                        Color32::from_rgb(90, 100, 110)
+                    } else if downbeat {
+                        Color32::from_rgb(
+                            (210.0 + 45.0 * pulse) as u8,
+                            (170.0 + 70.0 * pulse) as u8,
+                            (60.0 + 120.0 * pulse) as u8,
+                        )
+                    } else {
+                        let c = (88.0 + 150.0 * pulse) as u8;
+                        Color32::from_rgb(c, c, c)
+                    };
+                    ui.label(egui::RichText::new("\u{25cf}").color(lamp));
+                    let bp = self.playhead_t * bars;
+                    let bar_no = (bp.floor() as usize + 1).min(bars.round() as usize);
+                    let beat_no = (((bp - bp.floor()) * 4.0).floor() as usize + 1).min(4);
+                    ui.label(format!(
+                        "{:.1} BPM  4/4  {} bars  {:.1}s  bar {}/{} beat {}",
+                        bpm,
+                        bars.round() as usize,
+                        self.total_seconds(),
+                        bar_no,
+                        bars.round() as usize,
+                        beat_no
+                    ));
+                }
                 ui.separator();
                 if let Some(a) = &self.loaded {
                     ui.label(format!(
